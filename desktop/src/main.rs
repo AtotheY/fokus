@@ -130,8 +130,8 @@ async fn focus_request(app: tauri::AppHandle, action: Value) -> Result<Value, St
                 }
             }
             cache_rules(&app, &state["rules"])?;
-            if state["version"].as_u64().unwrap_or(1) < 3 {
-                // Continue using an installed v1 helper while its owner chooses when to upgrade.
+            if state["version"].as_u64().unwrap_or(1) < 4 {
+                // Older helpers only understand math. Offer an in-place upgrade.
                 let rules: Rules =
                     serde_json::from_value(state["rules"].clone()).map_err(|e| e.to_string())?;
                 let mut compatible = snapshot(
@@ -225,7 +225,7 @@ async fn configure_helper(app: tauri::AppHandle, install: bool) -> Result<(), St
             for _ in 0..40 {
                 if let Ok(s) = UnixStream::connect(socket_path()) {
                     if query(s, &json!({"type":"status"}))
-                        .is_ok_and(|v| v["version"].as_u64().unwrap_or(0) >= 3)
+                        .is_ok_and(|v| v["version"].as_u64().unwrap_or(0) >= 4)
                     {
                         menubar::refresh(&app);
                         return Ok(());

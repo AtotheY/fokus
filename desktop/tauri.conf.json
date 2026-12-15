@@ -1,6 +1,6 @@
 {
   "productName": "Curbox",
-  "version": "0.4.9",
+  "version": "0.5.0",
   "identifier": "io.github.rezayov.curbox",
   "build": { "frontendDist": "../web" },
   "app": {

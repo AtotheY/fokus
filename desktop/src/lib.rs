@@ -1,5 +1,6 @@
 pub mod gate;
 mod groups;
+mod sudoku;
 use chrono::{DateTime, Datelike, Duration, Local, TimeZone, Timelike};
 pub use groups::{Group, GroupEdit, MacApp};
 use serde::{Deserialize, Serialize};
@@ -33,9 +34,20 @@ impl Schedule {
     }
 }
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub enum Step {
+    Math,
+    Sudoku,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Rules {
+    #[serde(default)]
+    pub sequence: Vec<Step>,
+    #[serde(default = "default_blanks")]
+    pub blanks: u8,
     #[serde(default = "default_count")]
     pub questions: u8,
     #[serde(default = "default_level")]
@@ -50,6 +62,9 @@ pub struct Rules {
     pub break_until: i64,
     pub site_breaks: BTreeMap<String, i64>,
 }
+fn default_blanks() -> u8 {
+    8
+}
 fn default_count() -> u8 {
     3
 }
@@ -60,6 +75,8 @@ impl Default for Rules {
     fn default() -> Self {
         let groups = groups::starter_groups(None);
         Self {
+            sequence: vec![],
+            blanks: default_blanks(),
             questions: default_count(),
             difficulty: default_level(),
             sites: groups[0].sites.clone(),
@@ -125,19 +142,49 @@ pub fn domain(raw: &str) -> Result<String, String> {
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Action {
-    Math { questions: u8, difficulty: u8 },
-    Group { change: GroupEdit },
-    Add { site: String },
-    Remove { site: String },
-    Schedule { schedule: Schedule },
-    Focus { minutes: u32 },
-    Break { minutes: u32, site: Option<String> },
-    Resume { site: Option<String> },
+    Lock {
+        sequence: Vec<Step>,
+        difficulty: u8,
+        blanks: u8,
+    },
+    Math {
+        questions: u8,
+        difficulty: u8,
+    },
+    Group {
+        change: GroupEdit,
+    },
+    Add {
+        site: String,
+    },
+    Remove {
+        site: String,
+    },
+    Schedule {
+        schedule: Schedule,
+    },
+    Focus {
+        minutes: u32,
+    },
+    Break {
+        minutes: u32,
+        site: Option<String>,
+    },
+    Resume {
+        site: Option<String>,
+    },
     EndFocus,
     FinishEarly,
     ResumeHours,
 }
 impl Rules {
+    pub fn steps(&self) -> Vec<Step> {
+        if self.sequence.is_empty() {
+            vec![Step::Math; self.questions.clamp(1, 10) as usize]
+        } else {
+            self.sequence.clone()
+        }
+    }
     pub fn apply(&mut self, action: Action, now: i64) -> Result<(), String> {
         let at = Local
             .timestamp_opt(now, 0)
@@ -152,6 +199,24 @@ impl Rules {
         };
         self.ensure_groups();
         match action {
+            Action::Lock {
+                sequence,
+                difficulty,
+                blanks,
+            } => {
+                if !(1..=10).contains(&sequence.len())
+                    || !(1..=10).contains(&difficulty)
+                    || !matches!(blanks, 6 | 8 | 10)
+                {
+                    return Err(
+                        "Choose 1–10 steps, math level 1–10 and a valid Sudoku size.".into(),
+                    );
+                }
+                self.questions = sequence.len() as u8;
+                self.sequence = sequence;
+                self.difficulty = difficulty;
+                self.blanks = blanks;
+            }
             Action::Math {
                 questions,
                 difficulty,
@@ -159,6 +224,7 @@ impl Rules {
                 if !(1..=10).contains(&questions) || !(1..=10).contains(&difficulty) {
                     return Err("Choose values between 1 and 10.".into());
                 }
+                self.sequence.clear();
                 self.questions = questions;
                 self.difficulty = difficulty;
             }
@@ -403,6 +469,9 @@ pub fn load_rules(path: &Path) -> Result<Rules, String> {
     if rules.sites.len() > 256 || rules.sites.iter().any(|s| domain(s).as_ref() != Ok(s)) {
         return Err("Invalid website list.".into());
     }
+    if rules.sequence.len() > 10 || !matches!(rules.blanks, 6 | 8 | 10) {
+        return Err("Invalid lock sequence.".into());
+    }
     let mut check = Rules::default();
     check.apply(
         Action::Schedule {
@@ -443,7 +512,7 @@ pub fn snapshot(rules: &Rules, ready: bool, problem: Option<String>) -> serde_js
     } else {
         vec![]
     };
-    serde_json::json!({"version":3,"blockedApps":apps, "rules":view,"ready":ready,"problem":problem,"now":now.timestamp(),"scheduled":scheduled,
+    serde_json::json!({"version":4,"blockedApps":apps, "rules":view,"ready":ready,"problem":problem,"now":now.timestamp(),"scheduled":scheduled,
       "skipped":skipped,"nextStart":next_start,"sessionEnd":rules.session_end(now),"transition":transition,
       "blocked":if ready && problem.is_none(){rules.blocked(now)}else{vec![]}})
 }

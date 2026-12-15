@@ -23,7 +23,7 @@ import {
   Check,
   X as Close,
 } from "lucide-react";
-import { MathGate } from "./math-gate";
+import { Unlock } from "./unlock";
 import { Settings, Row, useAppearance, invoke } from "./settings";
 import { ScopePreview, WebsiteCheck, useBreakPause } from "./website";
 import { Groups, SessionGroups } from "./groups";
@@ -583,7 +583,7 @@ function App() {
       radius="medium"
       className="theme"
     >
-      {challenge && <MathGate prompt={challenge} close={() => setChallenge(null)} submit={answer => act(answer)} busy={busy} error={error} />}
+      {challenge && <Unlock key={challenge.id} prompt={challenge} close={() => setChallenge(null)} submit={answer => act(answer)} busy={busy} error={error} />}
       <div className="shell">
         <aside>
           <div className="brand">

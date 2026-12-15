@@ -53,11 +53,19 @@ function query(action) {
     await page.goto("file://" + process.cwd() + "/web/index.html");
     const click = (name) =>
       page.getByRole("button", { name, exact: true }).first().click();
+    await click("Settings");
+    await click("Blocker");
+    await click("Add Sudoku");
+    await click("Add Sudoku");
+    await page.getByLabel("Sudoku blanks").selectOption("10");
+    await click("Save sequence");
+    await page.getByText("Unlock sequence saved.").waitFor();
+    await click("Back");
     await click("Temporarily unblock x.com");
     await click("5 min");
     for (let i = 0; i < 3; i++) {
       await page
-        .getByText("Question " + (i + 1) + " of 3", { exact: false })
+        .getByText("Question " + (i + 1) + " of 5", { exact: false })
         .waitFor();
       const q = await page
         .locator('[aria-live="polite"]')
@@ -67,12 +75,47 @@ function query(action) {
       await page
         .getByLabel("Your answer")
         .fill(String(a * b + (q.includes("²") ? c * c : -c)));
-      await click(i === 2 ? "Start break" : "Next");
+      await click("Next");
+    }
+    function solve(board) {
+      const i = board.indexOf(0);
+      if (i < 0) return true;
+      for (let d = 1; d <= 4; d++) {
+        if (
+          board.some(
+            (n, j) =>
+              n === d &&
+              (i % 4 === j % 4 || i >> 2 === j >> 2 || (i & 10) === (j & 10)),
+          )
+        )
+          continue;
+        board[i] = d;
+        if (solve(board)) return true;
+        board[i] = 0;
+      }
+      return false;
+    }
+    for (let i = 4; i <= 5; i++) {
+      await page
+        .getByText("Question " + i + " of 5", { exact: false })
+        .waitFor();
+      const state = await query({ type: "status" });
+      if (!state.blocked.includes("x.com")) throw Error("Premature unlock");
+      const cells = page.locator(".mini-board > *");
+      const clues = await cells.evaluateAll((nodes) =>
+        nodes.map((el) => Number(el.textContent)),
+      );
+      const board = clues.slice();
+      if (clues.filter((x) => !x).length !== 10 || !solve(board))
+        throw Error("Invalid board");
+      for (let j = 0; j < 16; j++)
+        if (!clues[j]) await cells.nth(j).fill(String(board[j]));
+      await click(i === 5 ? "Start break" : "Next");
     }
     await page
       .getByRole("button", { name: "Manage access to x.com" })
       .waitFor();
-    console.log("Passed timed site challenge");
+    console.log("Passed saved 3 math + 2 Sudoku challenge and timed unlock");
     await click("Take a break");
     await click("Start break");
     await page.getByLabel("Your answer").fill("99999");

@@ -1,3 +1,4 @@
+import { LockSettings } from "./lock-settings";
 import React, { useEffect, useState } from "react";
 import { Check, FolderOpen, ArrowLeft } from "lucide-react";
 import { Button, SegmentedControl, Switch, Select } from "@radix-ui/themes";
@@ -188,23 +189,6 @@ export function useAppearance(report) {
   };
 }
 const cap = (s) => s[0].toUpperCase() + s.slice(1);
-function MathSettings({rules, act, busy}) {
-  const [questions, setQuestions] = useState(rules.questions);
-  const [difficulty, setDifficulty] = useState(rules.difficulty);
-  return <>
-    {[["Correct answers", questions, setQuestions], ["Starting level", difficulty, setDifficulty]].map(([label, value, set]) =>
-      <Row key={label} label={label}>
-        <select aria-label={label} value={value} onChange={e => set(Number(e.target.value))}>
-          {Array.from({length:10}, (_,i) => <option key={i} value={i+1}>{i+1}</option>)}
-        </select>
-      </Row>)}
-    <Row label="Adaptive math" hint="Every break requires math. Wrong answers add a 15-second wait. During focus, repeat a protected change after 30 minutes. Removing the helper requires administrator approval.">
-      <Button variant="soft" disabled={busy || (questions === rules.questions && difficulty === rules.difficulty)}
-        onClick={() => act({type:"math", questions, difficulty}, "Math settings saved.")}>Save</Button>
-    </Row>
-  </>;
-}
-
 export function Settings({
   rules, act,
   appearance: a,
@@ -355,7 +339,7 @@ export function Settings({
       ) : tab === "About" ? (
         <section>
           <h2>Curbox for Mac</h2>
-          <div className="panel"><Row label="Independent GPL fork of Fokus" hint="Version 0.4.9 · Manual updates only" /></div>
+          <div className="panel"><Row label="Independent GPL fork of Fokus" hint="Version 0.5.0 · Manual updates only" /></div>
         </section>
       ) : tab === "Privacy" ? (
         <section><h2>On this Mac</h2><div className="panel">
@@ -365,11 +349,11 @@ export function Settings({
         <section>
           <h2>Website blocker</h2>
           <div className="panel">
-            <MathSettings rules={rules} act={act} busy={busy} />
+            {!needsUpdate && <LockSettings rules={rules} act={act} busy={busy} />}
             {needsUpdate && (
               <Row
                 label="Blocker update available"
-                hint="Keep your current session and enable the new session controls."
+                hint="Update the helper to use Sudoku and custom unlock sequences. Saved rules are retained."
               >
                 <Button
                   variant="soft"

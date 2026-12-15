@@ -1,5 +1,5 @@
 //! One pending request per helper. Answers never leave this process.
-use crate::{Action, GroupEdit, Rules};
+use crate::{sudoku, Action, GroupEdit, Rules, Step};
 use chrono::{Local, TimeZone};
 use serde_json::{json, Value};
 
@@ -16,13 +16,20 @@ struct Challenge {
     question: String,
     answer: i64,
     level: i64,
-    solved: u8,
+    solved: usize,
+    steps: Vec<Step>,
+    puzzle: Option<sudoku::Puzzle>,
     expires: i64,
 }
 
 impl Challenge {
-    fn roll(&mut self) {
+    fn roll(&mut self, blanks: u8) {
         self.id = format!("{:016x}", fastrand::u64(..));
+        if self.steps[self.solved] == Step::Sudoku {
+            self.puzzle = Some(sudoku::generate(blanks));
+            return;
+        }
+        self.puzzle = None;
         let a = fastrand::i64(12..=20 + 8 * self.level);
         let b = fastrand::i64(3..=4 + 3 * self.level);
         let c = fastrand::i64(11..=49);
@@ -49,18 +56,26 @@ impl Gate {
                 return Err("Question expired. Request access again.".into());
             }
             if now >= self.penalty {
-                if req["answer"].as_i64().ok_or("Enter a whole number.")? == q.answer {
+                let correct = match &q.puzzle {
+                    Some(p) => req["answer"] == json!(p.solution),
+                    None => req["answer"].as_i64().ok_or("Enter a whole number.")? == q.answer,
+                };
+                if correct {
                     q.solved += 1;
-                    if q.solved == rules.questions.clamp(1, 10) {
+                    if q.solved == q.steps.len() {
                         let done = self.pending.take().unwrap();
                         return Ok(Decision::Apply(parse(done.action)?));
                     }
-                    q.level = (q.level + 1).min(10);
+                    if q.puzzle.is_none() {
+                        q.level = (q.level + 1).min(10);
+                    }
                 } else {
                     self.penalty = now + 15;
-                    q.level = (q.level - 1).max(1);
+                    if q.puzzle.is_none() {
+                        q.level = (q.level - 1).max(1);
+                    }
                 }
-                q.roll();
+                q.roll(rules.blanks);
             }
         } else {
             let action = parse(req.clone())?;
@@ -75,12 +90,34 @@ impl Gate {
                     answer: 0,
                     level: i64::from(rules.difficulty.clamp(1, 10)),
                     solved: 0,
+                    steps: rules.steps(),
+                    puzzle: None,
                     expires: now + 600,
                 };
-                q.roll();
+                q.roll(rules.blanks);
                 self.pending = Some(q);
             } else {
-                let weakens = matches!(action,Action::Math{questions,difficulty} if questions < rules.questions || difficulty < rules.difficulty)
+                let changes_lock = match &action {
+                    Action::Lock {
+                        sequence,
+                        difficulty,
+                        blanks,
+                    } => {
+                        !sequence.starts_with(&rules.steps())
+                            || *difficulty < rules.difficulty
+                            || *blanks < rules.blanks
+                    }
+                    Action::Math {
+                        questions,
+                        difficulty,
+                    } => {
+                        rules.steps().contains(&Step::Sudoku)
+                            || *questions < rules.questions
+                            || *difficulty < rules.difficulty
+                    }
+                    _ => false,
+                };
+                let weakens = changes_lock
                     || matches!(
                         action,
                         Action::FinishEarly
@@ -112,10 +149,15 @@ impl Gate {
             }
         }
         let q = self.pending.as_ref().unwrap();
-        Ok(Decision::Prompt(
-            json!({"challenge":{"id":q.id,"question":q.question,
-           "level":q.level,"solved":q.solved,"count":rules.questions.clamp(1,10),"wait":(self.penalty-now).max(0)}}),
-        ))
+        let mut prompt = json!({"id":q.id, "solved":q.solved, "count":q.steps.len(),
+            "steps":q.steps, "kind":q.steps[q.solved], "wait":(self.penalty-now).max(0)});
+        if let Some(p) = &q.puzzle {
+            prompt["board"] = json!(p.clues);
+        } else {
+            prompt["question"] = json!(q.question);
+            prompt["level"] = json!(q.level);
+        }
+        Ok(Decision::Prompt(json!({"challenge":prompt})))
     }
 }
 
@@ -202,5 +244,78 @@ mod tests {
         assert_eq!(g.pending.as_ref().unwrap().level, 10);
         let a = answer(&g);
         assert!(matches!(g.check(a, &r, 3), Ok(Decision::Apply(_))));
+    }
+
+    #[test]
+    fn mixed_lock_is_atomic_and_wrong_grid_retains_progress() {
+        let mut r = session();
+        let mut g = Gate::default();
+        for sequence in [vec![], vec![Step::Sudoku; 11]] {
+            assert!(r
+                .apply(
+                    Action::Lock {
+                        sequence,
+                        difficulty: 7,
+                        blanks: 8
+                    },
+                    1
+                )
+                .is_err());
+        }
+        r.apply(
+            Action::Lock {
+                sequence: vec![Step::Math, Step::Sudoku, Step::Sudoku],
+                difficulty: 7,
+                blanks: 10,
+            },
+            1,
+        )
+        .unwrap();
+        assert!(g
+            .check(json!({"type":"math","questions":3,"difficulty":7}), &r, 1)
+            .is_err());
+        assert!(g
+            .check(
+                json!({"type":"lock","sequence":["sudoku"],"difficulty":7,"blanks":6}),
+                &r,
+                1
+            )
+            .is_err());
+        g.check(begin(), &r, 2).unwrap();
+        let first = answer(&g);
+        let Ok(Decision::Prompt(v)) = g.check(first, &r, 3) else {
+            panic!()
+        };
+        let q = &v["challenge"];
+        assert_eq!(q["kind"], "sudoku");
+        assert!(q.get("solution").is_none() && q.get("answer").is_none());
+        let bad = json!({"type":"answer","id":q["id"],"answer":[1,2]});
+        let Ok(Decision::Prompt(v)) = g.check(bad, &r, 4) else {
+            panic!()
+        };
+        assert_eq!(v["challenge"]["wait"], 15);
+        assert_eq!(v["challenge"]["solved"], 1);
+        let solve = |gate: &Gate| {
+            let item = gate.pending.as_ref().unwrap();
+            json!({"type":"answer","id":item.id,"answer":item.puzzle.as_ref().unwrap().solution})
+        };
+        let second = solve(&g);
+        assert!(matches!(
+            g.check(second.clone(), &r, 18),
+            Ok(Decision::Prompt(_))
+        ));
+        assert!(matches!(
+            g.check(second.clone(), &r, 19),
+            Ok(Decision::Prompt(_))
+        ));
+        assert!(g.check(second, &r, 20).is_err());
+        let last = solve(&g);
+        assert!(matches!(
+            g.check(last, &r, 21),
+            Ok(Decision::Apply(Action::Break {
+                minutes: 5,
+                site: None
+            }))
+        ));
     }
 }

@@ -15,16 +15,24 @@ This first preview builds on [Fokus b2d0dd9](https://github.com/AtotheY/fokus/tr
 - [x] Replace one-second app polling with workspace notifications and time-based refreshes. Remove periodic webview status and theme-file polling.
 - [x] Build local app, ZIP and macOS package. Exercise the packaged helper and the UI bridge in isolation. Keep release binaries outside Git.
 
+## Version 0.5.0 puzzle sequences
+
+The helper protocol is now version 4. A lock edit carries an ordered sequence of 1–10 math or Sudoku steps, math difficulty 1–10 and Sudoku blanks of 6, 8 or 10. Legacy empty sequences expand to the old math count. The helper treats replacing or removing a saved prefix and lowering difficulty as protected changes. Appending extra steps alone is immediate.
+
+Each challenge snapshots the saved sequence. Only the current public question or board is returned. A Sudoku answer is a row-major array of 16 integers including the clues. The helper compares it with the private solution before advancing. Stale IDs, incorrect grids and partial answers cannot grant access. Mixed-sequence tests cover penalties, progress, replay and the final one-time grant.
+
+The Rust generator shuffles a valid 4×4 grid, then tentatively removes clues and counts solutions by backtracking. It stops searching after finding a second solution. The tests verify 600 boards across three blank counts. Generation runs on demand without downloads, background jobs or an external puzzle engine. Open-source references reviewed were [syt2/sudoku-generation](https://github.com/syt2/sudoku-generation) and [chipnbits/sudoku-puzzle-generator](https://github.com/chipnbits/sudoku-puzzle-generator). The Rust implementation is original.
+
 ## Request lifecycle
 
 1. The desktop process gets helper status over a local Unix socket. Before setup it edits pending rules only. With an installed but disconnected service, rule changes are rejected until reconnection.
 2. On application activation or wake, a coalesced message requests current status. The app checks the foreground bundle ID on the main thread. A protected application is hidden and the item controls are opened. Website access is requested from the menu bar interface.
 3. A break action includes a duration and optional target. A null target requests the whole list. The helper validates the action against a copy of the rules, retaining the exact request and returning only challenge metadata. No break is applied at this stage.
-4. An answer carries a question ID and integer. The helper verifies the ID and deadline, applies any penalty and advances progress. A new challenge replaces the previous one. An expired or stale response requires a new request. Cancellation leaves all restrictions in place.
+4. An answer carries a question ID and either an integer or a complete Sudoku grid. The helper verifies the ID and deadline, applies any penalty and advances progress. A new challenge replaces the previous one. An expired or stale response requires a new request. Cancellation leaves all restrictions in place.
 5. The final correct answer consumes the challenge. The helper revalidates the original action against the current session, caps its expiry, writes the new rules atomically and reconciles the hosts file. A write failure leaves the prior rules in memory. A hosts failure is surfaced to the app and retried.
 6. The helper and menu bar both track deadlines. After expiry the helper restores applicable host entries. A protected foreground application is hidden again when the menu bar process refreshes. A wake event reconciles wall-clock deadlines without scheduling a system wake.
 
-Primary code entry points are `desktop/src/gate.rs` for policy, `desktop/src/bin/fokus-helper.rs` for IPC and enforcement, and `ui/math-gate.jsx` for the prompt. The shared rules engine uses epoch seconds and local time for schedules. Optional math settings have defaults for old rules. No database or external server is required.
+Primary code entry points are `desktop/src/gate.rs` for policy, `desktop/src/bin/fokus-helper.rs` for IPC and enforcement, and `ui/unlock.jsx` for the prompt. The shared rules engine uses epoch seconds and local time for schedules. Optional math settings have defaults for old rules. No database or external server is required.
 
 ## Verification
 
@@ -32,10 +40,10 @@ Run the build and tests in [README.md](README.md) from a clean checkout. Use the
 
 | Check | Preview status | Acceptance |
 | --- | --- | --- |
-| Rust tests | 13 passed | Deadline capping, scheduled transitions, groups, penalty, difficulty, expiry, replay and delayed edits |
+| Rust tests | 15 passed | Deadline capping, scheduled transitions, groups, penalty, difficulty, expiry, replay and delayed edits |
 | JavaScript tests | 8 passed | Existing puzzle and chess behavior retained |
 | Python sandbox | Passed | Original hosts preserved, direct breaks challenged, native and site exceptions isolated, invalid changes rejected |
-| Chrome smoke test | Passed | React with a test bridge to the packaged helper, timed site success and whole-list penalty/cancellation |
+| Chrome smoke test | Passed | React with a test bridge to the packaged helper, saved three math steps plus two Sudoku boards, verified blocking between steps, then checked whole-list penalty/cancellation |
 | Temporary real-time expiry | Passed | A 15-second exception reblocked on its own without another client request |
 | Local build | Passed on arm64 | Bundle verifies with ad-hoc signing and package contains the app and helper scripts |
 | Native GUI and real daemon | Pending | Test on a dedicated Mac or disposable macOS VM with admin access |
