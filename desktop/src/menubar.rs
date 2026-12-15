@@ -77,21 +77,46 @@ fn labels(state: &Value) -> (String, &'static str) {
 }
 
 pub fn install(app: &mut App) -> tauri::Result<()> {
-    let status = MenuItem::with_id(app, "menu-status", "Fokus", false, None::<&str>)?;
+    let status = MenuItem::with_id(app, "menu-status", "Curbox", false, None::<&str>)?;
     let quick = MenuItem::with_id(app, "menu-quick", "Session controls", true, None::<&str>)?;
-    let open = MenuItem::with_id(app, "menu-open", "Open Fokus", true, None::<&str>)?;
+    let open = MenuItem::with_id(app, "menu-open", "Open Curbox", true, None::<&str>)?;
     let add = MenuItem::with_id(app, "menu-add", "Add a website", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "menu-quit", "Quit Fokus", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "menu-quit", "Quit Curbox", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
     let menu = Menu::with_items(app, &[&status, &sep, &quick, &add, &open, &sep2, &quit])?;
     TrayIconBuilder::with_id("focus")
         .icon(tauri::include_image!("./icons/status.png"))
         .icon_as_template(true)
-        .tooltip("Fokus")
+        .tooltip("Curbox")
         .menu(&menu)
         .build(app)?;
     let (tx, rx) = mpsc::sync_channel(1);
+    // Workspace retains the two observers for the lifetime of the app.
+    // The callbacks only enqueue a coalesced refresh; no socket I/O on the UI thread.
+    use objc2_app_kit::{
+        NSWorkspace, NSWorkspaceDidActivateApplicationNotification, NSWorkspaceDidWakeNotification,
+    };
+    let center = NSWorkspace::sharedWorkspace().notificationCenter();
+    let signal = tx.clone();
+    let callback = block2::RcBlock::new(
+        move |_: std::ptr::NonNull<objc2_foundation::NSNotification>| {
+            let _ = signal.try_send(());
+        },
+    );
+    unsafe {
+        for name in [
+            NSWorkspaceDidActivateApplicationNotification,
+            NSWorkspaceDidWakeNotification,
+        ] {
+            let _ = center.addObserverForName_object_queue_usingBlock(
+                Some(name),
+                None,
+                None,
+                &callback,
+            );
+        }
+    }
     app.manage(Refresh(tx));
     let handle = app.handle().clone();
     std::thread::spawn(move || {
@@ -112,6 +137,7 @@ pub fn install(app: &mut App) -> tauri::Result<()> {
             let seconds = [
                 state["transition"].as_i64(),
                 state["sessionEnd"].as_i64(),
+                state["rules"]["focusUntil"].as_i64(),
                 state["rules"]["breakUntil"].as_i64(),
             ]
             .into_iter()
@@ -119,16 +145,14 @@ pub fn install(app: &mut App) -> tauri::Result<()> {
             .filter(|t| *t > now)
             .map(|t| (t - now) as u64)
             .fold(60, u64::min);
-            let has_apps = state["rules"]["groups"].as_array().is_some_and(|v| {
-                v.iter()
-                    .any(|g| g["apps"].as_array().is_some_and(|a| !a.is_empty()))
-            });
-            // Raycast can start a session directly through the helper while this loop sleeps.
-            let seconds = if has_apps {
-                seconds.min(1)
-            } else {
-                seconds
-            };
+            let seconds = state["rules"]["siteBreaks"]
+                .as_object()
+                .into_iter()
+                .flat_map(|m| m.values())
+                .filter_map(Value::as_i64)
+                .filter(|t| *t > now)
+                .map(|t| (t - now) as u64)
+                .fold(seconds, u64::min);
             if let Err(mpsc::RecvTimeoutError::Disconnected) =
                 rx.recv_timeout(Duration::from_secs(seconds))
             {

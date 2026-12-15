@@ -1,8 +1,5 @@
-mod activity;
-mod updater;
-mod comet;
-mod mac_apps;
 mod identity_icons;
+mod mac_apps;
 mod menubar;
 mod puzzles;
 use fokus::*;
@@ -21,7 +18,7 @@ use tauri::{Manager, WebviewWindow};
 
 struct Store(Mutex<()>);
 fn sandbox() -> Option<PathBuf> {
-    std::env::var_os("FOKUS_TEST_DIRECTORY").map(PathBuf::from)
+    std::env::var_os("CURBOX_TEST_DIRECTORY").map(PathBuf::from)
 }
 fn socket_path() -> PathBuf {
     sandbox()
@@ -124,6 +121,9 @@ async fn focus_request(app: tauri::AppHandle, action: Value) -> Result<Value, St
                 }
                 Err(error) => return Err(error),
             };
+            if state.get("challenge").is_some() {
+                return Ok(state);
+            }
             if state["version"].as_u64().unwrap_or(0) >= 3 && action["type"] == "status" {
                 if let Err(error) = upgrade_installed_presets(&app, &mut state) {
                     eprintln!("Could not finish updating the site presets: {error}");
@@ -152,6 +152,9 @@ async fn focus_request(app: tauri::AppHandle, action: Value) -> Result<Value, St
         let installed = sandbox().is_none() && Path::new(SERVICE).join("fokus-helper").exists();
         let mut rules = pending(&app)?;
         if action != json!({"type":"status"}) {
+            if action["type"] == "break" || action["type"] == "answer" {
+                return Err("Connect the blocker first.".into());
+            }
             if installed {
                 return Err("Reconnect the blocker before editing your rules.".into());
             }
@@ -180,7 +183,7 @@ async fn focus_request(app: tauri::AppHandle, action: Value) -> Result<Value, St
     .map_err(|e| e.to_string())?
 }
 fn authorized(script: &Path, args: &[&Path]) -> Result<(), String> {
-    let source="on run argv\nset cmd to \"/bin/bash\"\nrepeat with a in argv\nset cmd to cmd & \" \" & quoted form of (contents of a)\nend repeat\ndo shell script cmd with administrator privileges with prompt \"Fokus needs permission to manage its website blocking helper.\"\nend run";
+    let source="on run argv\nset cmd to \"/bin/bash\"\nrepeat with a in argv\nset cmd to cmd & \" \" & quoted form of (contents of a)\nend repeat\ndo shell script cmd with administrator privileges with prompt \"Curbox needs administrator approval to install or remove its blocking service.\"\nend run";
     let result = Command::new("/usr/bin/osascript")
         .args(["-e", source, "--"])
         .arg(script)
@@ -237,10 +240,7 @@ async fn configure_helper(app: tauri::AppHandle, install: bool) -> Result<(), St
                     cache_rules(&app, &state["rules"])?;
                 }
             }
-            authorized(
-                &resources.join("uninstall-helper.sh"),
-                &[&bin.join("fokus-helper")],
-            )?;
+            authorized(&Path::new(SERVICE).join("uninstall-helper.sh"), &[])?;
             menubar::refresh(&app);
             Ok(())
         }
@@ -396,24 +396,11 @@ fn theme_files(
 }
 fn main() {
     use tauri::menu::{Menu, MenuItem, MenuItemKind};
-    if sandbox().is_none() {
-        if let Ok(executable) = std::env::current_exe() {
-            if let Some(contents) = executable.parent().and_then(Path::parent) {
-                let migration = contents.join("Resources/migrate-preview.sh");
-                if migration.is_file() {
-                    let _ = Command::new("/bin/bash").arg(migration).status();
-                }
-            }
-        }
-    }
     tauri::Builder::default()
         .manage(Store(Mutex::new(())))
         .setup(|app| {
-            if let Err(error) = updater::start(app.handle()) {
-                eprintln!("Fokus updater: {error}");
-            }
             menubar::install(app)?;
-            comet::install(app.handle());
+
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -430,10 +417,6 @@ fn main() {
             let menu = Menu::default(app)?;
             if let Some(MenuItemKind::Submenu(sub)) = menu.items()?.first() {
                 sub.insert(
-                    &MenuItem::with_id(app, "app-update", "Check for Updates…", true, None::<&str>)?,
-                    1,
-                )?;
-                sub.insert(
                     &MenuItem::with_id(app, "settings", "Settings…", true, Some("Cmd+,"))?,
                     3,
                 )?;
@@ -441,9 +424,6 @@ fn main() {
             Ok(menu)
         })
         .on_menu_event(|app, e| match e.id().as_ref() {
-            "app-update" => {
-                let _ = updater::app_update_check(app.clone());
-            }
             "menu-quit" => app.exit(0),
             "menu-open" => menubar::show(app, "open"),
             "menu-quick" => menubar::show(app, "quick"),
@@ -458,22 +438,16 @@ fn main() {
             mac_apps::open_game,
             puzzles::new_board,
             focus_request,
-            updater::app_update_status,
-            updater::app_update_check,
-            updater::app_update_install,
-            activity::count_active_day,
             configure_helper,
             appearance,
             theme_files,
             check_website,
             site_scope,
             preview_schedule,
-            open_website,
-            comet::comet_status,
-            comet::open_automation_settings
+            open_website
         ])
         .build(tauri::generate_context!())
-        .expect("Could not open Fokus")
+        .expect("Could not open Curbox")
         .run(|app, event| {
             if let tauri::RunEvent::Reopen {
                 has_visible_windows: false,

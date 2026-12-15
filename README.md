@@ -1,94 +1,75 @@
-# Fokus for Mac
+# Curbox for Mac
 
-Open Fokus and choose **Enable blocking**. macOS requests administrator approval to install the local helper. Social media is enabled by default, including X, Reddit, Instagram, Facebook and LinkedIn. Working hours default to Monday–Friday, 9 AM–5 PM in the Mac’s local time zone.
+An independent, open-source macOS fork of [Fokus](https://github.com/AtotheY/fokus) for deliberate access to distracting apps and websites. Pick the time you need, solve three problems, then get back to work when the timer expires.
 
-- **Overview** has collapsible session groups. Switch a group on or off for the current session. Use an item’s lock for 1, 5 or 15 minutes of access. The time chip lets you block it again early.
-- **Groups** lets you create groups, edit their defaults, paste domains, and choose installed Mac apps. Existing website lists migrate into an enabled group. Additional presets start off. The four editable presets cover social networks, gaming, shopping and adult sites. The domain files in `desktop/presets/` are bundled offline. They are curated from [HaGeZi](https://github.com/hagezi/dns-blocklists), [v2fly](https://github.com/v2fly/domain-list-community/tree/master/data) and [Similarweb’s category rankings](https://www.similarweb.com/top-websites/).
-- **Activities** generates Minesweeper and Word Search boards on this Mac. It also includes 1,650 offline Lichess chess puzzles in 11 rating ranges. Each range draws 150 puzzles in random order before repeating. Drag or click to move, and use the left and right arrow keys to replay the moves so far. Each move is saved locally.
-- **Daily shelf** opens official online puzzles and custom links. Each game has its own illustrated tile. Open it, check it off, or use Edit shelf to rearrange your routine. At least one completion earns a day in your local streak.
-- **Working hours** supports selected weekdays and shifts that continue past midnight. The landscape shows how far you are into your scheduled workday. You can also start a timed session outside working hours.
-- **Take a break** offers presets or a custom duration of 1–240 minutes, capped at the session end. Use a site’s menu to unblock just that site. Resume early or let the timer expire, even with Fokus closed.
-- **Settings** (⌘,) includes twelve Dock icon finishes, system/light/dark modes, Storyroom and Moosik colour schemes, custom CSS themes, transparency, background blur and panel controls. Finder uses Ceramic.
+**Developer preview · GPL-3.0-or-later · Built on Apple Silicon.** The app retains Fokus's 0.4.9 version for this first development build. This project is independent of [Curbox Android](https://github.com/curbox-app/curbox-android). The math logic was written from scratch. See the [implementation and validation plan](PLAN.md) and [notices](NOTICE.md).
 
-## How blocking works
+## Try it
 
-A small launchd helper maintains a marked section in the Mac’s hosts file. It blocks the selected hostname, its www form and common service aliases such as old.reddit.com and twitter.com. Add other subdomains individually. Existing browser connections and cached pages may survive a change until the tab or browser is reopened. Browsers that resolve names through a remote proxy may bypass hosts-based blocking.
-
-The helper runs independently of the window and reads the local clock after waking. Rules live in the root-owned Fokus directory in /Library/Application Support. The installing user can edit them through a private Unix socket. Appearance settings stay in the local webview. The app does not collect browsing history.
-
-Use **Settings → Blocker → Uninstall blocker** before removing Fokus to clear its hosts entries and remove the background service. An administrator can also run the bundled uninstall-helper.sh from the app’s Contents/Resources folder.
-
-## Build on macOS
-
-Install Xcode Command Line Tools, Node.js 22.13+ and stable Rust. Build on the architecture where the app will run.
+Use a Mac with Apple Command Line Tools, a recent stable Rust toolchain, Node.js 22.12+ and npm. The Python sandbox test uses Python 3 and the UI smoke test uses an installed Google Chrome. Run builds and tests as your normal account.
 
 ```sh
+git clone https://github.com/Rezayov/Curbox.git
+cd Curbox
 npm ci
 npm run build
-open dist/Fokus.app
+npm test
+npm run test:packaged
+open dist/Curbox.app
 ```
 
-The build compiles the React/Radix UI, builds both Rust executables with Cargo’s locked dependencies, bundles the Tauri app, packages the Finder icon and verifies the ad-hoc code signature. Use `npm run icons` to regenerate artwork and icon finishes. The build also creates a zip in `dist/` for the current architecture. For public distribution, set `FOKUS_SIGN_IDENTITY` to your Developer ID Application identity and `FOKUS_NOTARY_PROFILE` to your notarytool keychain profile before building. The release process signs, notarizes and staples the app when configured.
+The build produces a local app, a CPU-specific ZIP and a standard installer in `dist/`. The app uses an ad-hoc signature by default. The package is unsigned and this preview is not notarized. The package installs the app under Applications without activating any blocking. Prefer building locally until signed releases are available.
 
-Run `cargo test --locked --workspace` for rule, normalization, timer and hosts-file tests.
+### Set up your first session
 
-After building, run `python3 tests/helper.py` to check the packaged helper against a disposable hosts file, including a client that connects before sending its request.
+1. Review **Groups** and **Working hours** before enabling blocking. The social group and weekday 09:00–17:00 schedule start enabled. Add individual Mac apps by name and websites by domain. For a first trial, disable the schedule and choose a short manual session.
+2. Open **Settings → Blocker**. Choose 1–10 correct answers and a starting difficulty of 1–10. Defaults are three answers and level seven. Enable blocking and approve the macOS administrator prompt. This installs a system service and can change name resolution for **every account on this Mac**. Use only on a Mac you administer.
+3. Start a session. Activating a blocked Mac app hides its window and opens Curbox. For websites, open Curbox from the menu bar and expand the group. A browser may show an ordinary connection error because the rule operates through the hosts file.
+4. Choose **Unblock** for one item and select 5, 10 or 15 minutes. **Take a break** also supports a whole-list break or a custom duration of 1–240 minutes. Each break requires a fresh challenge. The countdown begins after the last correct answer. Reopen the app or reload the page.
+5. Close the window to continue in the menu bar. Quitting Curbox stops native app protection. Website rules continue independently. Reopen Curbox after login to restore app monitoring.
 
-## Everyday controls
+### Challenge and protection rules
 
-The Mac menu bar shows the current session or break end time. Use it to reach session controls or add a website. Click the red close button (or press ⌘W) to hide the window and its Dock icon. Your session and blocking continue in the menu bar. Choose **Open Fokus** there to bring the window and Dock icon back, or **Quit Fokus** to exit the app. Quitting the app leaves the local helper running.
+- Addition, multiplication, subtraction and squares use whole-number answers. Correct responses raise the level. A miss lowers it, rotates the question and starts a 15-second wait. Correct progress is retained. Reopening a challenge keeps the penalty and restarts the question count.
+- One active challenge lasts up to ten minutes. The helper holds the answer, original target and duration. It rejects stale answers and caps breaks at the session end. Time is elapsed wall time, including time away or asleep.
+- During focus, ending early, shortening a manual session, editing the schedule, disabling or removing protected items, and lowering math settings require a 30-minute wait. Repeat the same change during the following ten minutes. No change happens automatically. A different protected request replaces the pending one. Other saved edits can clear it.
+- Active breaks and settings persist. Incomplete challenges, penalties and delayed edit requests are in memory. Restarting the helper clears them. There is no password collection or hidden reinstall mechanism.
 
-Click the lock beside a website or app for a timed exception. **Take a break** lets you choose the whole list or a single site. Resuming a whole-list break preserves existing single-site exceptions. Breaks stop at the end of the session. **Settings → Blocker → Pause before a break** adds an optional five-second pause.
+## How it works
 
-**Finish early** ends the current work period, including an overnight shift. The next scheduled period starts normally. **Resume working hours** reverses an early finish. The hours editor previews when saved changes take effect.
+| Layer | Responsibility |
+| --- | --- |
+| React and Radix UI in a Tauri webview | Groups, schedules, challenges, settings, and timed access |
+| Rust desktop process | macOS menu bar, workspace notifications, native app hiding and local IPC |
+| Rust helper | Validates math, applies rules, persists deadlines and maintains the Curbox section in `/private/etc/hosts` |
+| macOS | Administrator authorization, launchd service management and workspace events |
 
-Choose the shield beside a domain in Groups to compare the rule with the hostname resolution returned by macOS. A proxy, cached page or existing browser connection may differ. Pasting a URL into **Add site** previews the affected hostname and its aliases. Use ⌘N to open it from the keyboard.
+The helper listens on an owner-only Unix socket at `/var/run/io.github.rezayov.curbox.sock`. A break request returns a question. Each answer includes the current question ID. Only a completed challenge can apply the stored break. The owner account controls the service through this local interface. Other users share system-wide website effects.
 
-## Raycast
+When focused, Curbox hides protected frontmost applications. It never force-quits them. Audio, calls and downloads can continue. Hosts rules cover configured domains, www variants and selected aliases. Cached pages, persistent connections, proxies, other hostnames or alternate resolvers can change the result. A loaded feed may remain usable after expiry. This build has no browser extension or page overlay.
 
-In Raycast Settings → Script Commands, choose **Add Script Directory** (in Raycast Classic, use **Extensions → +**). Press ⌘⇧G and enter `/Applications/Fokus.app/Contents/Resources/Raycast`. If you're running from source, select this repository's `raycast` folder instead.
+### Privacy and energy
 
-Type **Fokus** in Raycast, choose **Fokus: Start Session** or **Fokus: Take a Break**, enter 1–240 minutes, and press Return. Enable website blocking in Fokus once before using either command. Breaks apply to the whole active session and stop at its end. Keep Fokus running in the menu bar for Comet and Mac app protection.
+Rules live in `/Library/Application Support/Curbox/rules.json`. The app caches rules and preferences under the user account, including `~/Library/Application Support/io.github.rezayov.curbox/`. Webview preferences use local storage. Challenge answers are not logged. No account, telemetry, automatic update requests or remote favicon downloads are required. Explicit DNS checks and links can use the network.
 
-## Comet tabs
+App activation and wake notifications replace Fokus's one-second frontmost-app checks. The interface refreshes on focus, visibility changes and deadlines. The helper sleeps on its socket between requests, minute boundaries and deadlines. A once-per-minute consistency check remains. Temporary countdowns only run while needed. There are no scheduled Mac wakes or requests to inhibit sleep. **Overnight energy impact remains unmeasured.** See [the measurement protocol](PLAN.md#energy-validation).
 
-When blocking first becomes active with Comet open, macOS asks whether Fokus can control Comet. Choose **Allow**. Fokus uses Comet’s Mac automation interface to replace matching tabs with a local page, including tabs serving cached content. The page’s **Unblock temporarily** button opens the existing site-break controls. When a break allows the site, each blocked tab automatically returns to its original URL. The local block page keeps the return URL in its address fragment, so the return button also works after Fokus restarts. A tab blocked by an older version can still return to the site's homepage.
+## Removal and recovery
 
-Keep Fokus running in the menu bar for tab protection. Quitting leaves the system hosts rules active. A cached page can appear briefly before the next tab check. **Settings → Blocker** shows the Comet connection and links to macOS Automation settings if permission was denied.
+**Uninstall the blocker before deleting the app.** In Settings → Blocker choose **Uninstall blocker**, confirm, and approve administrator authorization. This unloads the daemon, clears Curbox's hosts entries and removes the service files. The app preserves a local copy of your settings. Quit Curbox and move it to Trash. Remove the user support folder separately if you want to discard saved rules.
 
-Run `python3 tests/comet.py` for the Mac tab-matching and break regressions.
+If the app was already deleted, the installer also keeps an administrator recovery script with the helper. Review it before running from Terminal.
 
-## Mac app blocking
-
-Fokus checks the frontmost app while its menu bar process is running. If a selected app becomes active, Fokus hides its window and offers timed access. Downloads, calls, and other background tasks can continue. A Steam game with its own bundle identifier can be added separately when installed in a scanned Applications folder. Quitting Fokus stops app and Comet protection. The website helper continues independently.
-
-## Download and releases
-
-[Download the latest Apple Silicon ZIP](https://github.com/AtotheY/fokus/releases/latest/download/Fokus-arm64.zip) or [browse releases and checksums](https://github.com/AtotheY/fokus/releases). The public preview is ad-hoc signed. When upgrading from an early preview, quit the old app, replace it in Applications, and enable the helper in the new version. Existing blocking rules stay in the shared Fokus support directory.
-
-Fokus checks for signed Mac updates at launch and every 15 minutes. When a newer version is available, a download icon appears beside the Fokus name. Click it to install the latest release and restart. Use **Settings → About → Updates** or **Fokus → Check for Updates…** to check manually. Install 0.4.6 or later manually once on Macs running earlier versions.
-
-Merging to `main` starts a Mac release automatically. The workflow increments the patch version and Sparkle build number, commits the version files and tags the release. If a build fails, rerun the workflow for its existing tag. The macOS workflow builds and verifies the app before publishing the ZIP, signed Sparkle appcast and SHA256SUMS.txt together. The workflow reads the Fokus-specific Ed25519 key from the FOKUS_SPARKLE_KEY Actions secret. The website uses GitHub’s latest-release asset URL.
-
-To build the marketing site, run `npm ci && npm run build:site`. A Cloudflare deployment configuration template is in `site/wrangler.example.jsonc`. Copy it to `site/wrangler.jsonc` and configure your own database and domains before deploying.
-
-## Private usage reports
-
-In Cloudflare D1 Studio, open the `fokus-site-metrics` database. Select `daily_summary` for daily totals or `website_traffic` for the breakdown by page and referral source. For example:
-
-```sql
-SELECT * FROM daily_summary ORDER BY utc_date DESC LIMIT 30;
-SELECT source, SUM(entries) AS entries, SUM(download_clicks) AS download_clicks
-FROM website_traffic WHERE utc_date >= date('now','-29 days')
-GROUP BY source ORDER BY entries DESC;
+```sh
+sudo /bin/bash "/Library/Application Support/Curbox/uninstall-helper.sh"
 ```
 
-An entry starts a tab visit. Page loads, including refreshes, count separately. Earlier site measurements counted a page only once per tab visit. Sources are broad categories; private or missing referrers often appear as direct/unknown. New traffic uses aggregate buckets without visitor IDs or analytics cookies. Optional setup receipts are independent. Web measurement respects GPC, DNT and the switch on the privacy page.
+If removal reports an error, keep the service files and inspect the message before retrying. Do not overwrite the entire hosts file. A successful removal leaves no Curbox launch daemon or Curbox hosts section.
 
-Starting with 0.4.5, the app counts an interacting Mac user profile at most once per UTC day. It sends an empty request and keeps the last counted date on the Mac; the database stores just the date and total. No identifiers link days or connect a Mac to a web visit. Settings → Privacy disables the counter. Test workspaces, debug builds and launches with `FOKUS_DISABLE_ACTIVE_COUNT=1` skip it. Background protection alone, offline devices, older releases and opt-outs are not measured. A blank active count means no report, not proof nobody used Fokus. Counts are estimates; the public write endpoints are not authenticated. Download clicks are not completed installs.
+Administrator approval protects the installed service. The GUI can still be quit or moved independently. An administrator can remove the service, and a user who controls the clock or runs custom code can circumvent voluntary restrictions. This is a focus tool for a personal Mac.
 
-Apply `site/schema.sql` to the bound D1 database before deploying the site. Keep Worker invocation logs and tracing off. Run `node --test tests/metrics.mjs` (Node 22.13+) to exercise the collectors locally; do not submit synthetic counts to production.
+## Contributing
 
-## License
+Run the tests above before sending changes. The packaged tests use a temporary hosts file and socket, without sudo. Run `npm run build:ui` after UI edits and `npm run build` before testing the packaged helper. Internal Rust names `fokus` and `fokus-helper` preserve build compatibility. The bundle, launch daemon, socket, app storage and hosts markers are separate from Fokus. Updates are manual. Uninstall the old helper and enable the new one when changing helper versions.
 
-GPL-3.0-or-later. See [LICENSE](LICENSE) and [third-party notices](NOTICE.md).
+Source and modifications are distributed under [GPL-3.0-or-later](LICENSE). Retain the [upstream and asset notices](NOTICE.md).

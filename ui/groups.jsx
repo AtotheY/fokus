@@ -115,7 +115,7 @@ function Access({
           </Button>
         ) : (
           <div className="access-durations">
-            {[1, 5, 15].map((m) => (
+            {[5, 10, 15].map((m) => (
               <Button
                 size="1"
                 key={m}

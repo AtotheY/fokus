@@ -1,7 +1,7 @@
 {
-  "productName": "Fokus",
+  "productName": "Curbox",
   "version": "0.4.9",
-  "identifier": "dev.usefokus.app",
+  "identifier": "io.github.rezayov.curbox",
   "build": { "frontendDist": "../web" },
   "app": {
     "macOSPrivateApi": true,
@@ -9,7 +9,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Fokus",
+        "title": "Curbox",
         "width": 1020,
         "height": 730,
         "minWidth": 430,

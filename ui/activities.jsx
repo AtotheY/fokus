@@ -355,7 +355,7 @@ function HowTo({ mines, chess }) {
       >
         <strong>How to play</strong>
         {chess ? (
-          <p>Find the best move for the side shown. Click a piece and its destination, or drag it. Fokus plays the reply.</p>
+          <p>Find the best move for the side shown. Click a piece and its destination, or drag it. Curbox plays the reply.</p>
         ) : mines ? (
           <>
             <p>

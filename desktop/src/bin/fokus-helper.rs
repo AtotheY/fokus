@@ -70,8 +70,10 @@ fn run() -> Result<(), String> {
     let mut last = Instant::now() - Duration::from_secs(60);
     let mut applied: Option<Vec<String>> = None;
     let mut problem = None;
+    let mut gate = gate::Gate::default();
     loop {
         let mut request = None;
+        let mut prompt = None;
         if let Ok((mut stream, _)) = listener.accept() {
             let response = (|| -> Result<(), String> {
                 stream.set_nonblocking(false).map_err(|e| e.to_string())?;
@@ -88,7 +90,13 @@ fn run() -> Result<(), String> {
                     .map_err(|e| e.to_string())?;
                 let req: Value = serde_json::from_slice(&data).map_err(|e| e.to_string())?;
                 if req != json!({"type":"status"}) {
-                    let action: Action = serde_json::from_value(req).map_err(|e| e.to_string())?;
+                    let action = match gate.check(req, &rules, Local::now().timestamp())? {
+                        gate::Decision::Apply(a) => a,
+                        gate::Decision::Prompt(value) => {
+                            prompt = Some(value);
+                            return Ok(());
+                        }
+                    };
                     let mut next = rules.clone();
                     next.apply(action, Local::now().timestamp())?;
                     write_atomic(&state_file, &serde_json::to_vec(&next).unwrap())
@@ -113,7 +121,10 @@ fn run() -> Result<(), String> {
             last = Instant::now();
         }
         if let Some(mut stream) = request {
-            reply(&mut stream, snapshot(&rules, true, problem.clone()));
+            reply(
+                &mut stream,
+                prompt.unwrap_or_else(|| snapshot(&rules, true, problem.clone())),
+            );
         }
         // Sleep on the control socket until an edit, a minute boundary, or a timer expiry.
         let now = Local::now().timestamp_millis();

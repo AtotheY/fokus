@@ -15,49 +15,47 @@ done
 export CARGO_ENCODED_RUSTFLAGS="$flags"
 export COPYFILE_DISABLE=1
 cargo build --workspace --locked --release --features custom-protocol
-app="dist/Fokus.app"
+app="dist/Curbox.app"
 mac="$app/Contents/MacOS"
 res="$app/Contents/Resources"
 rm -rf "$app"
-mkdir -p "$mac" "$res" target/Fokus.iconset
-install -m 755 target/release/fokus "$mac/Fokus"
+mkdir -p "$mac" "$res" target/Curbox.iconset
+install -m 755 target/release/fokus "$mac/Curbox"
 install -m 755 target/release/fokus-helper "$mac/fokus-helper"
-/usr/bin/strip -S -x "$mac/Fokus" "$mac/fokus-helper"
-mkdir -p "$res/Comet"
-cp browser/comet-page/* "$res/Comet/"
-cp browser/watch-comet.js "$res/"
-cp -R raycast "$res/Raycast"
+/usr/bin/strip -S -x "$mac/Curbox" "$mac/fokus-helper"
 cp -R public/icons "$res/"
 cp -R themes "$res/"
-cp scripts/{install,uninstall}-helper.sh scripts/migrate-preview.sh "$res/"
+cp scripts/{install,uninstall}-helper.sh "$res/"
 mkdir -p "$res/licenses"
 cp LICENSE NOTICE.md licenses/*.txt "$res/licenses/"
 cp desktop/Info.plist "$app/Contents/Info.plist"
 for size in 16 32 128 256 512; do
-  sips -z "$size" "$size" desktop/icons/icon.png --out "target/Fokus.iconset/icon_${size}x${size}.png" >/dev/null
+  sips -z "$size" "$size" desktop/icons/icon.png --out "target/Curbox.iconset/icon_${size}x${size}.png" >/dev/null
   double=$((size * 2))
-  sips -z "$double" "$double" desktop/icons/icon.png --out "target/Fokus.iconset/icon_${size}x${size}@2x.png" >/dev/null
+  sips -z "$double" "$double" desktop/icons/icon.png --out "target/Curbox.iconset/icon_${size}x${size}@2x.png" >/dev/null
 done
-iconutil -c icns target/Fokus.iconset -o "$res/Fokus.icns"
-bash scripts/bundle-sparkle.sh "$app"
-sign=(--force --sign "${FOKUS_SIGN_IDENTITY:--}")
-if [[ -n "${FOKUS_SIGN_IDENTITY:-}" ]]; then
+iconutil -c icns target/Curbox.iconset -o "$res/Curbox.icns"
+sign=(--force --sign "${CURBOX_SIGN_IDENTITY:--}")
+if [[ -n "${CURBOX_SIGN_IDENTITY:-}" ]]; then
   sign+=(--options runtime --timestamp)
-  # Sign nested code inside out for hardened runtime library validation.
-  framework="$app/Contents/Frameworks/Sparkle.framework"
-  while IFS= read -r item; do
-    codesign "${sign[@]}" --preserve-metadata=entitlements "$item"
-  done < <(find "$framework" -depth \( -name '*.xpc' -o -name '*.app' -o -name 'Autoupdate' -o -name '*.framework' \))
 fi
 codesign "${sign[@]}" "$mac/fokus-helper"
 codesign "${sign[@]}" --entitlements desktop/entitlements.plist "$app"
 codesign --verify --strict --deep "$app"
-zip="dist/Fokus-$(uname -m).zip"
+zip="dist/Curbox-$(uname -m).zip"
 ditto --norsrc --noextattr --noqtn -c -k --keepParent "$app" "$zip"
-if [[ -n "${FOKUS_NOTARY_PROFILE:-}" ]]; then
-  xcrun notarytool submit "$zip" --keychain-profile "$FOKUS_NOTARY_PROFILE" --wait
+if [[ -n "${CURBOX_NOTARY_PROFILE:-}" ]]; then
+  xcrun notarytool submit "$zip" --keychain-profile "$CURBOX_NOTARY_PROFILE" --wait
   xcrun stapler staple "$app"
   xcrun stapler validate "$app"
   ditto --norsrc --noextattr --noqtn -c -k --keepParent "$app" "$zip"
 fi
-echo "Built $app and $zip"
+# Standard Installer payload. No install hooks or automatic helper activation.
+staging=$(mktemp -d "$PWD/target/pkg.XXXXXX")
+trap 'rm -rf "$staging"' EXIT
+ditto "$app" "$staging/Curbox.app"
+chmod -R u+rwX,go+rX,go-w "$staging/Curbox.app"
+pkgbuild --root "$staging" --install-location /Applications --ownership recommended \
+  --identifier io.github.rezayov.curbox --version "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' desktop/Info.plist)" \
+  dist/Curbox.pkg
+echo "Built $app, $zip and dist/Curbox.pkg"

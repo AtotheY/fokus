@@ -1,3 +1,4 @@
+pub mod gate;
 mod groups;
 use chrono::{DateTime, Datelike, Duration, Local, TimeZone, Timelike};
 pub use groups::{Group, GroupEdit, MacApp};
@@ -5,8 +6,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::{fs, io::Write, path::Path};
 
-pub const SERVICE: &str = "/Library/Application Support/Fokus";
-pub const SOCKET: &str = "/var/run/dev.usefokus.app.sock";
+pub const SERVICE: &str = "/Library/Application Support/Curbox";
+pub const SOCKET: &str = "/var/run/io.github.rezayov.curbox.sock";
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -35,6 +36,10 @@ impl Schedule {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Rules {
+    #[serde(default = "default_count")]
+    pub questions: u8,
+    #[serde(default = "default_level")]
+    pub difficulty: u8,
     #[serde(default)]
     pub groups: Vec<Group>,
     pub sites: Vec<String>,
@@ -45,10 +50,18 @@ pub struct Rules {
     pub break_until: i64,
     pub site_breaks: BTreeMap<String, i64>,
 }
+fn default_count() -> u8 {
+    3
+}
+fn default_level() -> u8 {
+    7
+}
 impl Default for Rules {
     fn default() -> Self {
         let groups = groups::starter_groups(None);
         Self {
+            questions: default_count(),
+            difficulty: default_level(),
             sites: groups[0].sites.clone(),
             groups,
             schedule: Schedule {
@@ -112,6 +125,7 @@ pub fn domain(raw: &str) -> Result<String, String> {
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Action {
+    Math { questions: u8, difficulty: u8 },
     Group { change: GroupEdit },
     Add { site: String },
     Remove { site: String },
@@ -138,6 +152,16 @@ impl Rules {
         };
         self.ensure_groups();
         match action {
+            Action::Math {
+                questions,
+                difficulty,
+            } => {
+                if !(1..=10).contains(&questions) || !(1..=10).contains(&difficulty) {
+                    return Err("Choose values between 1 and 10.".into());
+                }
+                self.questions = questions;
+                self.difficulty = difficulty;
+            }
             Action::Group { change } => self.edit_group(change, at)?,
             Action::Add { site } => self.edit_group(
                 GroupEdit::AddSites {
@@ -318,8 +342,8 @@ pub fn hostnames(sites: &[String]) -> BTreeSet<String> {
     }
     names
 }
-const START: &str = "# >>> Fokus website blocking >>>";
-const END: &str = "# <<< Fokus website blocking <<<";
+const START: &str = "# >>> Curbox website blocking >>>";
+const END: &str = "# <<< Curbox website blocking <<<";
 pub fn hosts_content(original: &str, sites: &[String]) -> Result<String, String> {
     let mut kept = String::new();
     let mut inside = false;
@@ -327,13 +351,13 @@ pub fn hosts_content(original: &str, sites: &[String]) -> Result<String, String>
         match line.trim_end_matches(['\r', '\n']) {
             START if !inside => inside = true,
             END if inside => inside = false,
-            START | END => return Err("Conflicting fokus markers in the hosts file.".into()),
+            START | END => return Err("Conflicting Curbox markers in the hosts file.".into()),
             _ if !inside => kept.push_str(line),
             _ => {}
         }
     }
     if inside {
-        return Err("Incomplete fokus section in the hosts file.".into());
+        return Err("Incomplete Curbox section in the hosts file.".into());
     }
     if !sites.is_empty() {
         if !kept.is_empty() && !kept.ends_with('\n') {

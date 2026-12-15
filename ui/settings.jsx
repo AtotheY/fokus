@@ -17,7 +17,7 @@ const initial = {
   fades: false,
   adaptive: true,
   breakPause: false,
-  countActivity: true,
+
 };
 const palettes = {
   dark: {
@@ -113,29 +113,6 @@ export function useAppearance(report) {
       return initial;
     }
   });
-  useEffect(() => {
-    if (!prefs.countActivity) return;
-    let attemptedDay, retryAfter = 0;
-    function active() {
-      const today = new Date().toISOString().slice(0, 10);
-      if (attemptedDay === today || Date.now() < retryAfter) return;
-      attemptedDay = today;
-      const retry = () => { attemptedDay = null; retryAfter = Date.now() + 60_000; };
-      invoke("count_active_day").then(ok => { if (ok === false) retry(); }).catch(retry);
-    }
-    function input(e) { if (e.isTrusted && !document.hidden) active(); }
-    function menu(e) { if (["open", "quick", "add", "settings", "reopen"].includes(e.detail)) active(); }
-    window.addEventListener("pointerdown", input);
-    window.addEventListener("keydown", input);
-    window.addEventListener("wheel", input, {passive:true});
-    window.addEventListener("fokus-menu", menu);
-    return () => {
-      window.removeEventListener("pointerdown", input);
-      window.removeEventListener("keydown", input);
-      window.removeEventListener("wheel", input);
-      window.removeEventListener("fokus-menu", menu);
-    };
-  }, [prefs.countActivity]);
   const [system, setSystem] = useState(
     () => matchMedia("(prefers-color-scheme: dark)").matches,
   );
@@ -160,10 +137,10 @@ export function useAppearance(report) {
         })
         .catch(report);
     refresh();
-    const id = setInterval(refresh, 5000);
+    window.addEventListener("focus", refresh);
     return () => {
       alive = false;
-      clearInterval(id);
+      window.removeEventListener("focus", refresh);
     };
   }, []);
   const all = Object.fromEntries(
@@ -211,34 +188,27 @@ export function useAppearance(report) {
   };
 }
 const cap = (s) => s[0].toUpperCase() + s.slice(1);
-function CometProtection({ report }) {
-  const [status, setStatus] = useState(null);
-  useEffect(() => {
-    let mounted = true;
-    const read = () => invoke("comet_status").then(value => {
-      if (mounted) setStatus(value);
-    }).catch(report);
-    read();
-    const timer = setInterval(read, 3000);
-    return () => { mounted = false; clearInterval(timer); };
-  }, []);
-  if (!status?.available) return null;
-  const hints = {
-    connected: "Open tabs follow your block list during sessions.",
-    waiting: "Ready when Comet opens.",
-    idle: "Ready for your next session.",
-    denied: "Allow Fokus to control Comet in macOS Automation settings.",
-    retrying: "Reconnecting to Comet…",
-  };
-  return <Row label="Comet tab blocking" hint={hints[status.state]}>
-    {status.state === "denied" && <Button variant="soft" onClick={() => invoke("open_automation_settings").catch(report)}>Open settings…</Button>}
-    {status.state === "connected" && <Check size={16} aria-label="Connected" />}
-  </Row>;
+function MathSettings({rules, act, busy}) {
+  const [questions, setQuestions] = useState(rules.questions);
+  const [difficulty, setDifficulty] = useState(rules.difficulty);
+  return <>
+    {[["Correct answers", questions, setQuestions], ["Starting level", difficulty, setDifficulty]].map(([label, value, set]) =>
+      <Row key={label} label={label}>
+        <select aria-label={label} value={value} onChange={e => set(Number(e.target.value))}>
+          {Array.from({length:10}, (_,i) => <option key={i} value={i+1}>{i+1}</option>)}
+        </select>
+      </Row>)}
+    <Row label="Adaptive math" hint="Every break requires math. Wrong answers add a 15-second wait. During focus, repeat a protected change after 30 minutes. Removing the helper requires administrator approval.">
+      <Button variant="soft" disabled={busy || (questions === rules.questions && difficulty === rules.difficulty)}
+        onClick={() => act({type:"math", questions, difficulty}, "Math settings saved.")}>Save</Button>
+    </Row>
+  </>;
 }
 
 export function Settings({
+  rules, act,
   appearance: a,
-  update,
+
   back,
   ready,
   installed,
@@ -384,31 +354,18 @@ export function Settings({
         </section>
       ) : tab === "About" ? (
         <section>
-          <h2>Updates</h2>
-          <div className="panel">
-            <Row label={update.installing ? "Updating Fokus…" : update.error ? "Couldn’t check for updates" : update.available ? `Fokus ${update.available} is available` : update.checking ? "Checking for updates…" : update.checked ? "Fokus is up to date" : "Latest version"}
-              hint={update.current && `Installed version · ${update.current}`}>
-              <Button variant="soft" disabled={update.installing || update.checking}
-                onClick={update.available ? update.install : update.check}>
-                {update.available ? "Update and restart" : "Check now"}
-              </Button>
-            </Row>
-          </div>
+          <h2>Curbox for Mac</h2>
+          <div className="panel"><Row label="Independent GPL fork of Fokus" hint="Version 0.4.9 · Manual updates only" /></div>
         </section>
       ) : tab === "Privacy" ? (
-        <section>
-          <h2>Usage measurement</h2>
-          <div className="panel">
-            <Row label="Count this Mac on active days" hint="Adds one to the daily total when you use Fokus. No device ID or activity details are sent.">
-              <Switch aria-label="Count this Mac on active days" checked={p.countActivity} onCheckedChange={countActivity => save({ countActivity })} />
-            </Row>
-          </div>
-        </section>
+        <section><h2>On this Mac</h2><div className="panel">
+          <Row label="Local rules and challenges" hint="No analytics or automatic update checks. Website checks and links you open can use the network."/>
+        </div></section>
       ) : (
         <section>
           <h2>Website blocker</h2>
           <div className="panel">
-            <CometProtection report={report}/>
+            <MathSettings rules={rules} act={act} busy={busy} />
             {needsUpdate && (
               <Row
                 label="Blocker update available"
@@ -443,7 +400,7 @@ export function Settings({
               }
               hint={
                 ready
-                  ? "Working hours and breaks continue when the window is closed."
+                  ? "Close the window to stay protected. Quitting stops Mac app protection. Uninstall the blocker before moving Curbox to Trash."
                   : "Allow the local helper to apply your block list on this Mac."
               }
             >
@@ -456,17 +413,6 @@ export function Settings({
                 {installed ? "Uninstall blocker" : "Enable blocking"}
               </Button>
             </Row>
-            {blockingSites && <Row label="Share a successful block"
-              hint="Optional. Opens the Fokus site with an anonymous setup receipt. Your block list stays on this Mac.">
-              <Button variant="soft" color="gray" onClick={async () => {
-                try {
-                  const key = "fokus.setup-receipt";
-                  const id = localStorage.getItem(key) || crypto.randomUUID();
-                  localStorage.setItem(key, id);
-                  await invoke("open_game", { url: "https://usefokus.dev/setup-confirmed/#" + id });
-                } catch (err) { report(String(err)); }
-              }}>Share result</Button>
-            </Row>}
           </div>
         </section>
       )}

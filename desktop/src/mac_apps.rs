@@ -21,7 +21,7 @@ fn collect(dir: &Path, apps: &mut BTreeMap<String, MacApp>, depth: u8) {
             else {
                 continue;
             };
-            if id == "dev.usefokus.app" || id == "com.apple.finder" {
+            if id == "io.github.rezayov.curbox" || id == "com.apple.finder" {
                 continue;
             }
             let name = path

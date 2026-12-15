@@ -1,13 +1,13 @@
 {
-  "name": "fokus-desktop",
+  "name": "curbox-mac",
   "version": "0.4.9",
   "private": true,
   "scripts": {
     "icons": "node scripts/art.cjs",
-    "build:site": "node site/build.mjs",
     "build:ui": "node scripts/build-ui.mjs",
     "build": "bash scripts/package.sh",
-    "test": "cargo test --locked --workspace"
+    "test": "cargo test --locked --workspace && node --test tests/chess.mjs tests/puzzles.mjs",
+    "test:packaged": "python3 tests/helper.py && node tests/access.cjs"
   },
   "dependencies": {
     "@lichess-org/chessground": "10.0.2",
@@ -20,6 +20,6 @@
   "devDependencies": {
     "@napi-rs/canvas": "^0.1.80",
     "esbuild": "^0.25.0",
-    "wrangler": "4.159.0"
+    "playwright-core": "1.66.0"
   }
 }

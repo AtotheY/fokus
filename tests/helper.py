@@ -1,15 +1,15 @@
 """Exercise the packaged daemon against a disposable hosts file on macOS."""
 import json
-import os
+import re
 from pathlib import Path
 import socket
 import subprocess
 import tempfile
 import time
 
-CONTENTS = Path(__file__).resolve().parents[1] / "dist/Fokus.app/Contents"
+CONTENTS = Path(__file__).resolve().parents[1] / "dist/Curbox.app/Contents"
 BINARY = CONTENTS / "MacOS/fokus-helper"
-RAYCAST = CONTENTS / "Resources/Raycast"
+
 
 
 def request(endpoint, payload, delay=0):
@@ -24,7 +24,7 @@ def request(endpoint, payload, delay=0):
         return json.load(client.makefile())
 
 
-with tempfile.TemporaryDirectory(prefix="fokus-", dir="/tmp") as folder:
+with tempfile.TemporaryDirectory(prefix="curbox-", dir="/tmp") as folder:
     root = Path(folder)
     hosts = root / "hosts"
     endpoint = root / "control.sock"
@@ -43,34 +43,39 @@ with tempfile.TemporaryDirectory(prefix="fokus-", dir="/tmp") as folder:
             time.sleep(0.05)
         state = request(endpoint, {"type": "status"}, delay=0.1)
         assert len(state["blocked"]) == 3 and state["problem"] is None
-        request(endpoint, {"type": "break", "minutes": 5, "site": "x.com"})
-        assert "0.0.0.0 x.com\n" not in hosts.read_text()
-        assert "0.0.0.0 old.reddit.com\n" in hosts.read_text()
-        request(endpoint, {"type": "break", "minutes": 5, "site": None})
-        assert hosts.read_text() == original
-        # Run the same executable commands Raycast indexes, against this helper.
-        def command(script, minutes):
-            return subprocess.run(
-                [RAYCAST / script, minutes],
-                env={**os.environ, "FOKUS_TEST_DIRECTORY": str(root)},
-                capture_output=True, text=True, timeout=8,
-            )
+        def earn(site):
+            result = request(endpoint, {"type": "break", "minutes": 5, "site": site})
+            for index in range(3):
+                q = result["challenge"]
+                assert "answer" not in q and q["solved"] == index
+                assert q["level"] == 7 + index
+                a, b, c = map(int, re.findall(r"[0-9]+", q["question"]))
+                answer = a * b + (c*c if "²" in q["question"] else -c)
+                result = request(endpoint, {"type": "answer", "id": q["id"], "answer": answer})
+            assert "rules" in result, result
+            assert "error" in request(endpoint, {"type":"answer", "id":q["id"], "answer":answer})
+            return result
 
-        request(endpoint, {"type": "endFocus"})
-        assert command("take-break.rb", "5").returncode != 0
-        for invalid in ("", "0", "241", "1.5", "10min"):
-            assert command("start-session.rb", invalid).returncode != 0
-        started = command("start-session.rb", "17")
-        assert started.returncode == 0, started.stderr
-        state = request(endpoint, {"type": "status"})
-        assert 1018 <= state["rules"]["focusUntil"] - state["now"] <= 1020
-        assert len(state["blocked"]) == 3
-        paused = command("take-break.rb", "240")
-        assert paused.returncode == 0, paused.stderr
-        state = request(endpoint, {"type": "status"})
-        assert state["rules"]["breakUntil"] == state["rules"]["focusUntil"]
+        assert "error" in request(endpoint, {"type":"endFocus"})
+        assert "error" in request(endpoint, {"type":"math", "questions":1, "difficulty":1})
+        assert "error" in request(endpoint, {"type":"break","site":"x.com","minutes":241})
+        assert "0.0.0.0 x.com" in hosts.read_text()
+        assert "challenge" in request(endpoint, {"type":"break","site":"x.com","minutes":5})
+        assert "0.0.0.0 x.com" in hosts.read_text()
+        state = earn("x.com")
+        assert state["rules"]["siteBreaks"]["x.com"] == state["rules"]["focusUntil"]
+        assert "0.0.0.0 x.com" not in hosts.read_text()
+        assert "0.0.0.0 old.reddit.com" in hosts.read_text()
+        app = {"id":"org.example.social", "name":"Test app"}
+        state = request(endpoint, {"type":"group","change":{"op":"addApp","id":1,"app":app}})
+        key = "app:" + app["id"]
+        assert key in state["blockedApps"], state
+        assert key not in earn(key)["blockedApps"]
+        assert key in request(endpoint, {"type":"resume","site":key})["blockedApps"]
+        assert not earn(None)["blocked"]
         assert hosts.read_text() == original
+        assert "reddit.com" in request(endpoint, {"type":"resume","site":None})["blocked"]
     finally:
         worker.terminate()
         worker.wait(timeout=4)
-print("Packaged helper passed delayed IPC, site breaks, hosts restoration and Raycast timers.")
+print("Curbox sandbox passed website, app, session, cooldown policy and hosts restoration checks.")

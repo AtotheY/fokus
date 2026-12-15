@@ -23,7 +23,7 @@ import {
   Check,
   X as Close,
 } from "lucide-react";
-import { UpdateIndicator, UpdateOffer, useAppUpdates } from "./app-updates";
+import { MathGate } from "./math-gate";
 import { Settings, Row, useAppearance, invoke } from "./settings";
 import { ScopePreview, WebsiteCheck, useBreakPause } from "./website";
 import { Groups, SessionGroups } from "./groups";
@@ -244,7 +244,7 @@ function App() {
   };
   const report = (e) => notify(String(e));
   const appearance = useAppearance(report);
-  const appUpdate = useAppUpdates(report);
+  const [challenge, setChallenge] = useState(null);
   const wait = useBreakPause(
     dialog?.type === "break",
     appearance.prefs.breakPause,
@@ -280,13 +280,24 @@ function App() {
     const visibleRefresh = () => {
       if (!document.hidden) refresh();
     };
-    const timer = setInterval(visibleRefresh, 2000);
+    window.addEventListener("focus", visibleRefresh);
     document.addEventListener("visibilitychange", visibleRefresh);
     return () => {
-      clearInterval(timer);
+      window.removeEventListener("focus", visibleRefresh);
       document.removeEventListener("visibilitychange", visibleRefresh);
     };
   }, []);
+  // Redraw at access and schedule boundaries, even if the window stays open.
+  useEffect(() => {
+    if (!state) return;
+    const deadlines = [state.transition, state.sessionEnd, state.rules.focusUntil,
+      state.rules.breakUntil, ...Object.values(state.rules.siteBreaks || {})]
+      .filter(t => t > state.now);
+    if (!deadlines.length) return;
+    const timer = setTimeout(() => { if (!document.hidden) refresh(); },
+      Math.max(100, Math.min(...deadlines) * 1000 - Date.now() + 50));
+    return () => clearTimeout(timer);
+  }, [state]);
   function navigate(target) {
     if (target === "Settings" && page !== "Settings") priorPage.current = page;
     setPage(target);
@@ -366,6 +377,16 @@ function App() {
     setError("");
     try {
       const next = await invoke("focus_request", { action });
+      if (next.challenge) {
+        setChallenge({...next.challenge, target: challenge?.target || action.site || "All blocked items", minutes: challenge?.minutes || action.minutes});
+        dismiss();
+        setAccessRequest(null);
+        return true;
+      }
+      if (action.type === "answer") {
+        setChallenge(null);
+        notify("Timed access started.");
+      }
       setState(next);
       if (next.problem) {
         setError(next.problem);
@@ -562,13 +583,13 @@ function App() {
       radius="medium"
       className="theme"
     >
-      <UpdateOffer update={appUpdate} />
+      {challenge && <MathGate prompt={challenge} close={() => setChallenge(null)} submit={answer => act(answer)} busy={busy} error={error} />}
       <div className="shell">
         <aside>
           <div className="brand">
             <img src={"icons/" + appearance.prefs.icon + ".png"} alt="" />
             <div className="brand-label">
-              <div className="brand-title"><strong className="wordmark">Fokus</strong><UpdateIndicator update={appUpdate} /></div>
+              <div className="brand-title"><strong className="wordmark">Curbox</strong></div>
               <span className="today">{new Date((now || Date.now() / 1000) * 1000).toLocaleDateString(undefined, {
                 weekday: "long", month: "short", day: "numeric",
               })}</span>
@@ -606,7 +627,7 @@ function App() {
               <div role="status">{error || "Opening"}</div>
             ) : page === "Settings" ? (
               <Settings
-                update={appUpdate}
+                rules={r} act={act}
                 appearance={appearance}
                 ready={ready}
                 installed={state.installed ?? ready}
@@ -743,13 +764,13 @@ function App() {
                   {
                     add: "Enter a domain or paste a link.",
                     uninstall:
-                      "Your sites will be unblocked. Your list and working hours will be saved.",
+                      "Administrator approval is required. Your sites will be unblocked. Your list and working hours will be saved.",
                     focus: "How long would you like to block distractions?",
                     check:
                       "Compare the blocking rule with the address macOS returns.",
                     finish: state.needsUpdate
                       ? "This control needs the updated Mac helper. Updating keeps your current session and saved hours."
-                      : "Open your sites for the rest of this work period. Your weekly schedule will continue automatically.",
+                      : "Request an early finish. Repeat after 30 minutes to confirm. Your weekly schedule will continue automatically.",
                     break: dialog.domain
                       ? "Only this item will be open."
                       : "Choose how long to pause blocking.",
