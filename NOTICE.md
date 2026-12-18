@@ -1,6 +1,10 @@
-Curbox for Mac is an independent fork of [Fokus](https://github.com/AtotheY/fokus), modified by the Curbox for Mac contributors on 2026-12-15. All changes are GPL-3.0-or-later. The math challenge is an independent implementation inspired by Curbox for Android. No affiliation is implied.
+Nomore for Mac is an independent fork of [Fokus](https://github.com/AtotheY/fokus), modified by the Nomore contributors. All changes are GPL-3.0-or-later.
+
+The core idea behind Nomore came from [Curbox](https://github.com/curbox-app/curbox-android) — specifically their insight that framing the problem around controlling your actions and usage rather than merely blocking distractions is a better, more sustainable approach. Nomore is an independent macOS implementation inspired by that philosophy, with no affiliation implied.
 
 Fokus source code is licensed under GPL-3.0-or-later. The full license is in [LICENSE](LICENSE).
+
+The focus page, Strict mode and website overlays were independently implemented using [Abstand](https://github.com/builder-group/abstand) as a design reference.
 
 The bundled preset domain names were curated using [HaGeZi’s DNS blocklists](https://github.com/hagezi/dns-blocklists), [v2fly’s community domain lists](https://github.com/v2fly/domain-list-community), and [Similarweb’s category rankings](https://www.similarweb.com/top-websites/). HaGeZi publishes under GPLv3. The [v2fly MIT notice](licenses/domain-list-community.txt) is included.
 

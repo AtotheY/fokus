@@ -1,7 +1,7 @@
 {
-  "productName": "Curbox",
+  "productName": "Nomore",
   "version": "0.5.0",
-  "identifier": "io.github.rezayov.curbox",
+  "identifier": "io.github.rezayov.nomore",
   "build": { "frontendDist": "../web" },
   "app": {
     "macOSPrivateApi": true,
@@ -9,7 +9,8 @@
     "windows": [
       {
         "label": "main",
-        "title": "Curbox",
+        "title": "Nomore",
+        "visible": false,
         "width": 1020,
         "height": 730,
         "minWidth": 430,

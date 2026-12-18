@@ -89,6 +89,10 @@ fn run() -> Result<(), String> {
                     .read_to_end(&mut data)
                     .map_err(|e| e.to_string())?;
                 let req: Value = serde_json::from_slice(&data).map_err(|e| e.to_string())?;
+                if req == json!({"type":"strictStatus"}) {
+                    prompt = Some(json!({"strictUntil":rules.strict_until(Local::now())}));
+                    return Ok(());
+                }
                 if req != json!({"type":"status"}) {
                     let action = match gate.check(req, &rules, Local::now().timestamp())? {
                         gate::Decision::Apply(a) => a,
@@ -134,6 +138,7 @@ fn run() -> Result<(), String> {
             .values()
             .copied()
             .chain([rules.focus_until, rules.break_until])
+            .chain(rules.active_pomodoro(now / 1000).map(|p| p.phase_end))
             .map(|t| t.saturating_mul(1000))
             .filter(|t| *t > now)
             .fold(next_minute, i64::min);

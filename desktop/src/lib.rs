@@ -5,10 +5,39 @@ use chrono::{DateTime, Datelike, Duration, Local, TimeZone, Timelike};
 pub use groups::{Group, GroupEdit, MacApp};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::{fs, io::Write, path::Path};
+use std::{
+    fs,
+    io::{Read, Write},
+    net::Shutdown,
+    os::unix::net::UnixStream,
+    path::Path,
+    time::Duration as IoDuration,
+};
 
-pub const SERVICE: &str = "/Library/Application Support/Curbox";
-pub const SOCKET: &str = "/var/run/io.github.rezayov.curbox.sock";
+pub const SERVICE: &str = "/Library/Application Support/Nomore";
+pub const SOCKET: &str = "/var/run/io.github.rezayov.nomore.sock";
+pub const PROTOCOL_VERSION: u64 = 7;
+
+pub fn query(
+    mut stream: UnixStream,
+    action: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    stream
+        .set_read_timeout(Some(IoDuration::from_secs(6)))
+        .map_err(|e| e.to_string())?;
+    stream
+        .write_all(action.to_string().as_bytes())
+        .map_err(|e| e.to_string())?;
+    stream
+        .shutdown(Shutdown::Write)
+        .map_err(|e| e.to_string())?;
+    let response: serde_json::Value =
+        serde_json::from_reader(stream.take(200000)).map_err(|e| e.to_string())?;
+    if let Some(error) = response["error"].as_str() {
+        return Err(error.into());
+    }
+    Ok(response)
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -34,16 +63,115 @@ impl Schedule {
     }
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum Step {
     Math,
     Sudoku,
+    Sudoku6,
+    Sudoku9,
+}
+
+impl Step {
+    pub fn sudoku_size(self) -> Option<sudoku::Size> {
+        match self {
+            Self::Math => None,
+            Self::Sudoku => Some(sudoku::Size::Mini),
+            Self::Sudoku6 => Some(sudoku::Size::Medium),
+            Self::Sudoku9 => Some(sudoku::Size::Classic),
+        }
+    }
+
+    pub fn is_sudoku(self) -> bool {
+        self.sudoku_size().is_some()
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Pomodoro {
+    pub started_at: i64,
+    pub focus_minutes: u32,
+    pub break_minutes: u32,
+    pub sessions: u32,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum PomodoroKind {
+    Focus,
+    Break,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PomodoroState {
+    pub kind: PomodoroKind,
+    pub session: u32,
+    pub sessions: u32,
+    pub phase_start: i64,
+    pub phase_end: i64,
+    pub end: i64,
+    pub focus_minutes: u32,
+    pub break_minutes: u32,
+}
+
+impl Pomodoro {
+    pub fn valid(&self) -> bool {
+        (1..=120).contains(&self.focus_minutes)
+            && (1..=60).contains(&self.break_minutes)
+            && (1..=12).contains(&self.sessions)
+    }
+
+    pub fn end(&self) -> i64 {
+        let focus = i64::from(self.focus_minutes) * 60;
+        let rest = i64::from(self.break_minutes) * 60;
+        let count = i64::from(self.sessions);
+        self.started_at
+            .saturating_add(count.saturating_mul(focus))
+            .saturating_add((count - 1).max(0).saturating_mul(rest))
+    }
+
+    pub fn state(&self, now: i64) -> Option<PomodoroState> {
+        if !self.valid() || now < self.started_at {
+            return None;
+        }
+        let end = self.end();
+        if now >= end {
+            return None;
+        }
+        let focus = i64::from(self.focus_minutes) * 60;
+        let rest = i64::from(self.break_minutes) * 60;
+        let cycle = focus + rest;
+        let elapsed = now - self.started_at;
+        let index = (elapsed / cycle).min(i64::from(self.sessions) - 1);
+        let offset = elapsed - index * cycle;
+        let session = (index + 1) as u32;
+        let (kind, phase_start, phase_end) = if offset < focus || session == self.sessions {
+            let start = self.started_at + index * cycle;
+            (PomodoroKind::Focus, start, start + focus)
+        } else {
+            let start = self.started_at + index * cycle + focus;
+            (PomodoroKind::Break, start, start + rest)
+        };
+        Some(PomodoroState {
+            kind,
+            session,
+            sessions: self.sessions,
+            phase_start,
+            phase_end,
+            end,
+            focus_minutes: self.focus_minutes,
+            break_minutes: self.break_minutes,
+        })
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Rules {
+    #[serde(default)]
+    pub strict_mode: bool,
     #[serde(default)]
     pub sequence: Vec<Step>,
     #[serde(default = "default_blanks")]
@@ -59,6 +187,8 @@ pub struct Rules {
     #[serde(default)]
     pub skipped_until: i64,
     pub focus_until: i64,
+    #[serde(default)]
+    pub pomodoro: Option<Pomodoro>,
     pub break_until: i64,
     pub site_breaks: BTreeMap<String, i64>,
 }
@@ -75,6 +205,7 @@ impl Default for Rules {
     fn default() -> Self {
         let groups = groups::starter_groups(None);
         Self {
+            strict_mode: false,
             sequence: vec![],
             blanks: default_blanks(),
             questions: default_count(),
@@ -89,6 +220,7 @@ impl Default for Rules {
             },
             skipped_until: 0,
             focus_until: 0,
+            pomodoro: None,
             break_until: 0,
             site_breaks: BTreeMap::new(),
         }
@@ -142,6 +274,9 @@ pub fn domain(raw: &str) -> Result<String, String> {
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Action {
+    Strict {
+        enabled: bool,
+    },
     Lock {
         sequence: Vec<Step>,
         difficulty: u8,
@@ -165,6 +300,12 @@ pub enum Action {
     },
     Focus {
         minutes: u32,
+    },
+    #[serde(rename_all = "camelCase")]
+    Pomodoro {
+        focus_minutes: u32,
+        break_minutes: u32,
+        sessions: u32,
     },
     Break {
         minutes: u32,
@@ -199,6 +340,7 @@ impl Rules {
         };
         self.ensure_groups();
         match action {
+            Action::Strict { enabled } => self.strict_mode = enabled,
             Action::Lock {
                 sequence,
                 difficulty,
@@ -273,11 +415,39 @@ impl Rules {
                     }
                 }
                 self.focus_until = until(minutes)?;
+                self.pomodoro = None;
+                self.break_until = 0;
+                self.site_breaks.clear();
+            }
+            Action::Pomodoro {
+                focus_minutes,
+                break_minutes,
+                sessions,
+            } => {
+                let next = Pomodoro {
+                    started_at: now,
+                    focus_minutes,
+                    break_minutes,
+                    sessions,
+                };
+                if !next.valid() {
+                    return Err(
+                        "Choose 1–120 min focus, 1–60 min breaks, and 1–12 sessions.".into(),
+                    );
+                }
+                if !self.focusing(at) {
+                    for g in &mut self.groups {
+                        g.choice_until = 0;
+                    }
+                }
+                self.focus_until = 0;
+                self.pomodoro = Some(next);
                 self.break_until = 0;
                 self.site_breaks.clear();
             }
             Action::EndFocus => {
                 self.focus_until = 0;
+                self.pomodoro = None;
                 if !self.scheduled(at) {
                     for g in &mut self.groups {
                         g.choice_until = 0;
@@ -294,6 +464,7 @@ impl Rules {
                     .transition(at)
                     .ok_or("Could not find the end of these working hours.")?;
                 self.focus_until = 0;
+                self.pomodoro = None;
                 self.break_until = 0;
                 self.site_breaks.clear();
                 for g in &mut self.groups {
@@ -326,19 +497,36 @@ impl Rules {
         self.site_breaks.retain(|_, t| *t > now);
         Ok(())
     }
+    pub fn active_pomodoro(&self, now: i64) -> Option<PomodoroState> {
+        self.pomodoro.as_ref()?.state(now)
+    }
+    pub fn in_pomodoro_break(&self, now: i64) -> bool {
+        self.active_pomodoro(now)
+            .is_some_and(|p| p.kind == PomodoroKind::Break)
+    }
+    pub fn manual_end(&self, now: i64) -> i64 {
+        let pomo_end = self.active_pomodoro(now).map(|p| p.end).unwrap_or(0);
+        self.focus_until.max(pomo_end)
+    }
     pub fn focusing(&self, at: DateTime<Local>) -> bool {
-        self.scheduled(at) || self.focus_until > at.timestamp()
+        let now = at.timestamp();
+        self.scheduled(at) || self.manual_end(now) > now
+    }
+    pub fn strict_until(&self, at: DateTime<Local>) -> Option<i64> {
+        self.strict_mode.then(|| self.session_end(at)).flatten()
     }
     pub fn scheduled(&self, at: DateTime<Local>) -> bool {
         at.timestamp() >= self.skipped_until && self.schedule.active(at)
     }
     pub fn session_end(&self, at: DateTime<Local>) -> Option<i64> {
-        if self.focus_until > at.timestamp() {
-            let end = Local.timestamp_opt(self.focus_until, 0).single()?;
+        let now = at.timestamp();
+        let manual = self.manual_end(now);
+        if manual > now {
+            let end = Local.timestamp_opt(manual, 0).single()?;
             return if self.scheduled(end) {
                 self.transition(end)
             } else {
-                Some(self.focus_until)
+                Some(manual)
             };
         }
         if self.scheduled(at) {
@@ -348,12 +536,13 @@ impl Rules {
         }
     }
     pub fn blocked(&self, at: DateTime<Local>) -> Vec<String> {
-        if !self.focusing(at) || self.break_until > at.timestamp() {
+        let now = at.timestamp();
+        if !self.focusing(at) || self.break_until > now || self.in_pomodoro_break(now) {
             return vec![];
         }
-        self.enabled_items(at.timestamp(), false)
+        self.enabled_items(now, false)
             .iter()
-            .filter(|s| self.site_breaks.get(*s).copied().unwrap_or(0) <= at.timestamp())
+            .filter(|s| self.site_breaks.get(*s).copied().unwrap_or(0) <= now)
             .cloned()
             .collect()
     }
@@ -408,8 +597,8 @@ pub fn hostnames(sites: &[String]) -> BTreeSet<String> {
     }
     names
 }
-const START: &str = "# >>> Curbox website blocking >>>";
-const END: &str = "# <<< Curbox website blocking <<<";
+const START: &str = "# >>> Nomore website blocking >>>";
+const END: &str = "# <<< Nomore website blocking <<<";
 pub fn hosts_content(original: &str, sites: &[String]) -> Result<String, String> {
     let mut kept = String::new();
     let mut inside = false;
@@ -417,13 +606,13 @@ pub fn hosts_content(original: &str, sites: &[String]) -> Result<String, String>
         match line.trim_end_matches(['\r', '\n']) {
             START if !inside => inside = true,
             END if inside => inside = false,
-            START | END => return Err("Conflicting Curbox markers in the hosts file.".into()),
+            START | END => return Err("Conflicting Nomore markers in the hosts file.".into()),
             _ if !inside => kept.push_str(line),
             _ => {}
         }
     }
     if inside {
-        return Err("Incomplete Curbox section in the hosts file.".into());
+        return Err("Incomplete Nomore section in the hosts file.".into());
     }
     if !sites.is_empty() {
         if !kept.is_empty() && !kept.ends_with('\n') {
@@ -500,10 +689,11 @@ pub fn snapshot(rules: &Rules, ready: bool, problem: Option<String>) -> serde_js
     let mut view = rules.clone();
     view.ensure_groups();
     view.sites = view.enabled_items(now.timestamp(), false);
+    let pomodoro = rules.active_pomodoro(now.timestamp());
     let apps: Vec<_> = if ready
-        && problem.is_none()
         && rules.focusing(now)
         && rules.break_until <= now.timestamp()
+        && !rules.in_pomodoro_break(now.timestamp())
     {
         view.enabled_items(now.timestamp(), true)
             .into_iter()
@@ -512,7 +702,7 @@ pub fn snapshot(rules: &Rules, ready: bool, problem: Option<String>) -> serde_js
     } else {
         vec![]
     };
-    serde_json::json!({"version":4,"blockedApps":apps, "rules":view,"ready":ready,"problem":problem,"now":now.timestamp(),"scheduled":scheduled,
+    serde_json::json!({"version":PROTOCOL_VERSION,"strictUntil":if ready { rules.strict_until(now) } else { None },"blockedApps":apps, "rules":view,"pomodoro":pomodoro,"ready":ready,"problem":problem,"now":now.timestamp(),"scheduled":scheduled,
       "skipped":skipped,"nextStart":next_start,"sessionEnd":rules.session_end(now),"transition":transition,
       "blocked":if ready && problem.is_none(){rules.blocked(now)}else{vec![]}})
 }
@@ -676,5 +866,79 @@ mod tests {
         assert!(r.blocked(t + Duration::minutes(9)).is_empty());
         assert_eq!(r.blocked(t + Duration::minutes(10)), r.sites);
         assert!(r.blocked(t + Duration::hours(1)).is_empty());
+    }
+
+    #[test]
+    fn pomodoro_alternates_focus_and_break_phases_until_completion() {
+        let t = Local.with_ymd_and_hms(2026, 11, 9, 10, 0, 0).unwrap();
+        let mut r = Rules::default();
+        r.schedule.enabled = false;
+        assert!(r
+            .apply(
+                Action::Pomodoro {
+                    focus_minutes: 0,
+                    break_minutes: 5,
+                    sessions: 4,
+                },
+                t.timestamp(),
+            )
+            .is_err());
+        r.apply(
+            Action::Pomodoro {
+                focus_minutes: 25,
+                break_minutes: 5,
+                sessions: 3,
+            },
+            t.timestamp(),
+        )
+        .unwrap();
+
+        // Session 1 focus: [0, 25)
+        let s1 = r.active_pomodoro(t.timestamp()).unwrap();
+        assert_eq!(s1.kind, PomodoroKind::Focus);
+        assert_eq!(s1.session, 1);
+        assert_eq!(s1.sessions, 3);
+        assert_eq!(r.blocked(t), r.sites);
+        assert_eq!(r.blocked(t + Duration::minutes(24)), r.sites);
+
+        // Break 1 between session 1 and 2: [25, 30)
+        let b1 = r
+            .active_pomodoro((t + Duration::minutes(25)).timestamp())
+            .unwrap();
+        assert_eq!(b1.kind, PomodoroKind::Break);
+        assert_eq!(b1.session, 1);
+        assert!(r.blocked(t + Duration::minutes(25)).is_empty());
+        assert!(r.blocked(t + Duration::minutes(29)).is_empty());
+
+        // Session 2 focus: [30, 55)
+        let s2 = r
+            .active_pomodoro((t + Duration::minutes(30)).timestamp())
+            .unwrap();
+        assert_eq!(s2.kind, PomodoroKind::Focus);
+        assert_eq!(s2.session, 2);
+        assert_eq!(r.blocked(t + Duration::minutes(30)), r.sites);
+
+        // Break 2 between session 2 and 3: [55, 60)
+        let b2 = r
+            .active_pomodoro((t + Duration::minutes(55)).timestamp())
+            .unwrap();
+        assert_eq!(b2.kind, PomodoroKind::Break);
+        assert_eq!(b2.session, 2);
+        assert!(r.blocked(t + Duration::minutes(55)).is_empty());
+
+        // Session 3 focus (final, no trailing break): [60, 85)
+        let s3 = r
+            .active_pomodoro((t + Duration::minutes(60)).timestamp())
+            .unwrap();
+        assert_eq!(s3.kind, PomodoroKind::Focus);
+        assert_eq!(s3.session, 3);
+        assert_eq!(r.blocked(t + Duration::minutes(84)), r.sites);
+
+        // Complete at minute 85
+        assert!(r
+            .active_pomodoro((t + Duration::minutes(85)).timestamp())
+            .is_none());
+        assert!(r.blocked(t + Duration::minutes(85)).is_empty());
+        assert!(!r.focusing(t + Duration::minutes(85)));
     }
 }

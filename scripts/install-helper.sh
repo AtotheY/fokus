@@ -6,9 +6,9 @@ helper="$1"
 rules="$2"
 owner="$3"
 [[ "$owner" =~ ^[0-9]+$ ]]
-base="/Library/Application Support/Curbox"
-plist="/Library/LaunchDaemons/io.github.rezayov.curbox.plist"
-service="system/io.github.rezayov.curbox"
+base="/Library/Application Support/Nomore"
+plist="/Library/LaunchDaemons/io.github.rezayov.nomore.plist"
+service="system/io.github.rezayov.nomore"
 /usr/bin/install -d -o root -g wheel -m 755 "$base"
 # Keep a visible recovery command if the user discards the GUI first.
 /usr/bin/install -o root -g wheel -m 755 "$(dirname "$0")/uninstall-helper.sh" "$base/uninstall-helper.sh"
@@ -22,8 +22,8 @@ fi
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-<key>Label</key><string>io.github.rezayov.curbox</string>
-<key>ProgramArguments</key><array><string>/Library/Application Support/Curbox/fokus-helper</string><string>$owner</string></array>
+<key>Label</key><string>io.github.rezayov.nomore</string>
+<key>ProgramArguments</key><array><string>/Library/Application Support/Nomore/fokus-helper</string><string>$owner</string></array>
 <key>RunAtLoad</key><true/><key>KeepAlive</key><true/>
 </dict></plist>
 PLIST

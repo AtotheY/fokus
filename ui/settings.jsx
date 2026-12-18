@@ -4,11 +4,11 @@ import { Check, FolderOpen, ArrowLeft } from "lucide-react";
 import { Button, SegmentedControl, Switch, Select } from "@radix-ui/themes";
 
 export const finishes =
-  "ceramic celadon midnight obsidian amber frost travertine copper ink bloom graphite safelight".split(
+  "nomore ceramic celadon midnight obsidian amber frost travertine copper ink bloom graphite safelight".split(
     " ",
   );
 const initial = {
-  icon: "ceramic",
+  icon: "nomore",
   mode: "dark",
   darkTheme: "Studio",
   lightTheme: "Studio",
@@ -197,6 +197,9 @@ export function Settings({
   ready,
   installed,
   needsUpdate,
+  strict,
+  strictRecovery,
+  browserAccess,
   blockingSites,
   configure,
   busy,
@@ -338,7 +341,7 @@ export function Settings({
         </section>
       ) : tab === "About" ? (
         <section>
-          <h2>Curbox for Mac</h2>
+          <h2>Nomore for Mac</h2>
           <div className="panel"><Row label="Independent GPL fork of Fokus" hint="Version 0.5.0 · Manual updates only" /></div>
         </section>
       ) : tab === "Privacy" ? (
@@ -347,13 +350,13 @@ export function Settings({
         </div></section>
       ) : (
         <section>
-          <h2>Website blocker</h2>
+          <h2>App and website blocker</h2>
           <div className="panel">
             {!needsUpdate && <LockSettings rules={rules} act={act} busy={busy} />}
             {needsUpdate && (
               <Row
                 label="Blocker update available"
-                hint="Update the helper to use Sudoku and custom unlock sequences. Saved rules are retained."
+                hint="Update the helper to use the current blocker controls. Saved rules are retained."
               >
                 <Button
                   variant="soft"
@@ -364,6 +367,34 @@ export function Settings({
                 </Button>
               </Row>
             )}
+            {!needsUpdate && (
+              <Row
+                label="Strict mode"
+                hint={strict
+                  ? "Quitting and changes that weaken blocking are locked until this session ends."
+                  : strictRecovery === "unavailable"
+                    ? "Background recovery requires macOS 13 or later and the packaged Nomore app."
+                    : "Keep Nomore running during focus sessions and reopen it if it is force-quit."}
+              >
+                <Switch
+                  aria-label="Strict mode"
+                  checked={Boolean(rules.strictMode)}
+                  disabled={!ready || busy || strict || (!rules.strictMode && strictRecovery === "unavailable")}
+                  onCheckedChange={(enabled) => act({ type: "strict", enabled }, enabled ? "Strict mode enabled." : "Strict mode disabled.")}
+                />
+              </Row>
+            )}
+            {strictRecovery === "requiresApproval" && (
+              <Row label="Allow background recovery" hint="Allow Nomore in Login Items, then return to Strict mode.">
+                <Button variant="soft" onClick={() => invoke("open_login_items").catch(report)}>Open Login Items</Button>
+              </Row>
+            )}
+            {rules.strictMode && strictRecovery === "disabled" && (
+              <Row label="Background recovery is off" hint="Restore automatic reopening after a force quit.">
+                <Button variant="soft" disabled={busy || !ready} onClick={() => act({ type: "strict", enabled: true }, "Background recovery enabled.")}>Enable recovery</Button>
+              </Row>
+            )}
+            <WebsiteOverlayCheck browserAccess={browserAccess} report={report} />
             <Row
               label="Pause before a break"
               hint="Wait five seconds before opening blocked sites."
@@ -384,14 +415,14 @@ export function Settings({
               }
               hint={
                 ready
-                  ? "Close the window to stay protected. Quitting stops Mac app protection. Uninstall the blocker before moving Curbox to Trash."
+                  ? "Close the window to keep blocking in the menu bar. Uninstall the blocker before moving Nomore to Trash."
                   : "Allow the local helper to apply your block list on this Mac."
               }
             >
               <Button
                 variant="soft"
                 color="gray"
-                disabled={busy}
+                disabled={busy || strict}
                 onClick={() => configure(!installed)}
               >
                 {installed ? "Uninstall blocker" : "Enable blocking"}
@@ -403,6 +434,52 @@ export function Settings({
     </>
   );
 }
+
+function WebsiteOverlayCheck({ browserAccess, report }) {
+  const [result, setResult] = useState(null);
+  const [checking, setChecking] = useState(false);
+  const allowed = result?.accessibilityAllowed ?? browserAccess;
+  async function check() {
+    setChecking(true);
+    try {
+      setResult(await invoke("check_website_overlays"));
+    } catch (error) {
+      report(error);
+    } finally {
+      setChecking(false);
+    }
+  }
+  let detail;
+  if (result) {
+    if (!allowed) detail = "This copy needs Accessibility approval. If Nomore is already enabled in System Settings, remove that entry and add the app at the path below.";
+    else if (!result.helperConnected) detail = "Accessibility is allowed. Connect the Nomore blocker to apply your website rules.";
+    else if (!result.sessionActive) detail = "Accessibility and the blocker are ready. Start a focus session to verify an overlay.";
+    else if (!result.blockedSites) detail = "Focus is active with no websites to block. Check which groups are enabled and whether a break is active.";
+    else if (!result.browserWindows) detail = "Open a browser window with a website loaded, then check again.";
+    else if (!result.readableTabs) detail = "Nomore found a browser window but could not read a website address. Load a regular web page and check again.";
+    else if (!result.matchingTabs) detail = "Nomore read the browser tabs. None matched an active website rule.";
+    else if (!result.visibleOverlays) detail = "A browser tab matched an active rule, but Nomore found no visible overlay. Bring the browser window forward and check again.";
+    else detail = "Nomore found a matching tab and a visible website overlay.";
+  }
+  return (
+    <>
+      <Row label="Website overlays" hint={allowed ? "Accessibility is allowed for this copy." : "macOS Accessibility access is needed to read browser tabs."}>
+        <div className="website-check-actions">
+          <Button variant="soft" disabled={checking} onClick={check}>
+            {checking ? "Checking…" : "Check website blocking"}
+          </Button>
+          {!allowed && <Button variant="soft" onClick={() => invoke("open_browser_access_settings").catch(report)}>Open Accessibility</Button>}
+        </div>
+      </Row>
+      {result && (
+        <Row label={<span role="status">{detail}</span>} hint={allowed ? undefined : result.appPath}>
+          {allowed && <span>{result.readableTabs} readable · {result.visibleOverlays} visible overlays</span>}
+        </Row>
+      )}
+    </>
+  );
+}
+
 export function Row({ label, hint, children }) {
   return (
     <div className="setting-row">

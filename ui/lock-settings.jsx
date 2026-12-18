@@ -40,7 +40,9 @@ export function LockSettings({ rules, act, busy }) {
               }
             >
               <option value="math">Math</option>
-              <option value="sudoku">Mini Sudoku</option>
+              <option value="sudoku">Mini Sudoku (4×4)</option>
+              <option value="sudoku6">Sudoku (6×6)</option>
+              <option value="sudoku9">Classic Sudoku (9×9)</option>
             </select>
             <IconButton
               variant="ghost"
@@ -86,6 +88,22 @@ export function LockSettings({ rules, act, busy }) {
         >
           Add Sudoku
         </Button>
+        <Button
+          size="1"
+          variant="soft"
+          disabled={sequence.length >= 10}
+          onClick={() => setSequence([...sequence, "sudoku6"])}
+        >
+          Add 6×6 Sudoku
+        </Button>
+        <Button
+          size="1"
+          variant="soft"
+          disabled={sequence.length >= 10}
+          onClick={() => setSequence([...sequence, "sudoku9"])}
+        >
+          Add 9×9 Sudoku
+        </Button>
       </div>
       {sequence.includes("math") && (
         <label>
@@ -102,18 +120,31 @@ export function LockSettings({ rules, act, busy }) {
           </select>
         </label>
       )}
-      {sequence.includes("sudoku") && (
+      {sequence.some((k) => k.startsWith("sudoku")) && (
         <label>
           Sudoku blanks
           <select
             value={blanks}
             onChange={(e) => setBlanks(Number(e.target.value))}
           >
-            {[6, 8, 10].map((n) => (
-              <option key={n} value={n}>
-                {n} of 16
-              </option>
-            ))}
+            {[
+              { tier: 6, name: "Light", counts: { sudoku: "6 of 16", sudoku6: "16 of 36", sudoku9: "38 of 81" } },
+              { tier: 8, name: "Standard", counts: { sudoku: "8 of 16", sudoku6: "20 of 36", sudoku9: "46 of 81" } },
+              { tier: 10, name: "Hard", counts: { sudoku: "10 of 16", sudoku6: "24 of 36", sudoku9: "54 of 81" } },
+            ].map(({ tier, name, counts }) => {
+              const active = ["sudoku", "sudoku6", "sudoku9"].filter((k) =>
+                sequence.includes(k),
+              );
+              const detail =
+                active.length === 1
+                  ? counts[active[0]]
+                  : active.map((k) => counts[k].split(" ")[0]).join(" / ") + " blanks";
+              return (
+                <option key={tier} value={tier}>
+                  {name} · {detail}
+                </option>
+              );
+            })}
           </select>
         </label>
       )}

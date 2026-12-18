@@ -1,8 +1,64 @@
 use fokus::MacApp;
 use objc2_app_kit::NSWorkspace;
 use serde_json::Value;
-use std::{collections::BTreeMap, fs, path::Path, process::Command};
-use tauri::AppHandle;
+use std::{collections::BTreeMap, fs, path::Path, process::Command, sync::Mutex};
+use tauri::{AppHandle, Manager};
+
+#[derive(Default)]
+pub struct BlockedApp(Mutex<Option<String>>);
+
+#[tauri::command]
+pub fn take_blocked_app(app: AppHandle) -> Option<String> {
+    app.state::<BlockedApp>().0.lock().unwrap().take()
+}
+
+fn validate_quittable_app(id: &str) -> Result<String, String> {
+    let bundle_id = id.strip_prefix("app:").unwrap_or(id).trim();
+    if bundle_id.is_empty()
+        || bundle_id == "io.github.rezayov.nomore"
+        || bundle_id == "com.apple.finder"
+    {
+        return Err("That app cannot be quit from Nomore.".into());
+    }
+    Ok(bundle_id.to_owned())
+}
+
+#[tauri::command]
+pub async fn quit_blocked_app(app: AppHandle, id: String) -> Result<(), String> {
+    let bundle_id = validate_quittable_app(&id)?;
+    let key = format!("app:{bundle_id}");
+    {
+        let state = app.state::<BlockedApp>();
+        let mut blocked = state.0.lock().unwrap();
+        if blocked.as_deref() == Some(id.as_str()) || blocked.as_deref() == Some(key.as_str()) {
+            *blocked = None;
+        }
+    }
+    if crate::sandbox().is_some() {
+        return Ok(());
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.run_on_main_thread(move || {
+        let workspace = NSWorkspace::sharedWorkspace();
+        let mut any_failed = false;
+        for running in workspace.runningApplications().iter() {
+            let matches = running
+                .bundleIdentifier()
+                .is_some_and(|current| current.to_string() == bundle_id);
+            if matches && !running.isTerminated() && !running.terminate() {
+                any_failed = true;
+            }
+        }
+        let result = if any_failed {
+            Err("macOS could not quit this app.".into())
+        } else {
+            Ok(())
+        };
+        let _ = tx.send(result);
+    })
+    .map_err(|e| e.to_string())?;
+    rx.recv().map_err(|e| e.to_string())?
+}
 
 fn collect(dir: &Path, apps: &mut BTreeMap<String, MacApp>, depth: u8) {
     let Ok(files) = fs::read_dir(dir) else { return };
@@ -21,7 +77,7 @@ fn collect(dir: &Path, apps: &mut BTreeMap<String, MacApp>, depth: u8) {
             else {
                 continue;
             };
-            if id == "io.github.rezayov.curbox" || id == "com.apple.finder" {
+            if id == "io.github.rezayov.nomore" || id == "com.apple.finder" {
                 continue;
             }
             let name = path
@@ -72,7 +128,8 @@ pub fn protect(app: &AppHandle, ids: &Value) {
         let key = format!("app:{id}");
         if ids.iter().any(|v| v.as_str() == Some(&key)) {
             front.hide();
-            crate::menubar::show(&handle, &format!("allow/{key}"));
+            *handle.state::<BlockedApp>().0.lock().unwrap() = Some(key);
+            crate::menubar::show(&handle, "blocked-app");
         }
     });
 }
@@ -92,4 +149,27 @@ pub fn open_game(url: String) -> Result<(), String> {
         .spawn()
         .map(|_| ())
         .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_protected_and_empty_app_ids_for_quit() {
+        assert!(validate_quittable_app("").is_err());
+        assert!(validate_quittable_app("app:").is_err());
+        assert!(validate_quittable_app("io.github.rezayov.nomore").is_err());
+        assert!(validate_quittable_app("app:io.github.rezayov.nomore").is_err());
+        assert!(validate_quittable_app("com.apple.finder").is_err());
+        assert!(validate_quittable_app("app:com.apple.finder").is_err());
+        assert_eq!(
+            validate_quittable_app("app:org.example.social").unwrap(),
+            "org.example.social"
+        );
+        assert_eq!(
+            validate_quittable_app("org.example.social").unwrap(),
+            "org.example.social"
+        );
+    }
 }

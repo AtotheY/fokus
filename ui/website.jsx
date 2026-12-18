@@ -61,9 +61,9 @@ export function WebsiteCheck({ site, expected, ready }) {
     detail = check.error;
   } else if (check) {
     if (expected && blocked) {
-      title = "Blocking address confirmed";
+      title = "macOS blocking address confirmed";
       detail =
-        "If an existing tab still works, reopen the browser to clear its connection. A remote proxy can use its own DNS.";
+        "Cached pages and proxies can still open this site. Allow Website overlays under Settings → Blocker to cover blocked tabs.";
     } else if (expected && route) {
       title = "This Mac still resolves the website";
       detail =

@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 import time
 
-CONTENTS = Path(__file__).resolve().parents[1] / "dist/Curbox.app/Contents"
+CONTENTS = Path(__file__).resolve().parents[1] / "dist/Nomore.app/Contents"
 BINARY = CONTENTS / "MacOS/fokus-helper"
 
 
@@ -24,7 +24,7 @@ def request(endpoint, payload, delay=0):
         return json.load(client.makefile())
 
 
-with tempfile.TemporaryDirectory(prefix="curbox-", dir="/tmp") as folder:
+with tempfile.TemporaryDirectory(prefix="nomore-", dir="/tmp") as folder:
     root = Path(folder)
     hosts = root / "hosts"
     endpoint = root / "control.sock"
@@ -43,6 +43,19 @@ with tempfile.TemporaryDirectory(prefix="curbox-", dir="/tmp") as folder:
             time.sleep(0.05)
         state = request(endpoint, {"type": "status"}, delay=0.1)
         assert len(state["blocked"]) == 3 and state["problem"] is None
+        assert state["rules"]["strictMode"] is False
+        state = request(endpoint, {"type": "strict", "enabled": True})
+        assert state["strictUntil"] == state["rules"]["focusUntil"]
+        worker.terminate()
+        worker.wait(timeout=4)
+        endpoint.unlink()
+        worker = subprocess.Popen([BINARY, "--sandbox", root])
+        for _ in range(100):
+            if endpoint.exists():
+                break
+            time.sleep(0.05)
+        assert request(endpoint, {"type": "strictStatus"}) == {"strictUntil": state["strictUntil"]}
+        assert "strict session" in request(endpoint, {"type": "strict", "enabled": False})["error"]
         def earn(site):
             result = request(endpoint, {"type": "break", "minutes": 5, "site": site})
             for index in range(3):
@@ -78,4 +91,4 @@ with tempfile.TemporaryDirectory(prefix="curbox-", dir="/tmp") as folder:
     finally:
         worker.terminate()
         worker.wait(timeout=4)
-print("Curbox sandbox passed website, app, session, cooldown policy and hosts restoration checks.")
+print("Nomore sandbox passed website, app, session, strict recovery state and hosts restoration checks.")

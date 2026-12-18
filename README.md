@@ -1,86 +1,145 @@
-# Curbox for Mac
+<p align="center">
+  <img src="public/icons/nomore.png" alt="Nomore logo" width="96" height="96" />
+</p>
 
-An independent, open-source macOS fork of [Fokus](https://github.com/AtotheY/fokus) for deliberate access to distracting apps and websites. Pick the time you need, solve your chosen puzzles, then get back to work when the timer expires.
+<h1 align="center">Nomore for Mac</h1>
 
-**Developer preview · GPL-3.0-or-later · Built on Apple Silicon.** Version 0.5.0 adds ordered math and mini Sudoku challenges. This project is independent of [Curbox Android](https://github.com/curbox-app/curbox-android). The math logic was written from scratch. See the [implementation and validation plan](PLAN.md) and [notices](NOTICE.md).
+<p align="center">
+  An independent, open-source macOS app for deliberate, mindful access to distracting apps and websites.
+</p>
 
-## Try it
+<p align="center">
+  <a href="https://github.com/Rezayov/Nomore/releases"><strong>Releases</strong></a> ·
+  <a href="#installation"><strong>Installation Guide</strong></a> ·
+  <a href="#features"><strong>Features</strong></a> ·
+  <a href="#set-up-your-first-session"><strong>First-Time Setup</strong></a> ·
+  <a href="#removal-and-recovery"><strong>Removal</strong></a>
+</p>
 
-Use a Mac with Apple Command Line Tools, a recent stable Rust toolchain, Node.js 22.12+ and npm. The Python sandbox test uses Python 3 and the UI smoke test uses an installed Google Chrome. Run builds and tests as your normal account.
+<p align="center">
+  <a href="https://github.com/Rezayov/Nomore/releases/latest">
+    <img src="https://img.shields.io/github/v/release/Rezayov/Nomore?include_prereleases&label=Latest%20Release&style=flat-square" alt="Latest Release" />
+  </a>
+  <a href="LICENSE">
+    <img src="https://img.shields.io/badge/License-GPL--3.0--or--later-blue?style=flat-square" alt="License: GPL-3.0-or-later" />
+  </a>
+  <img src="https://img.shields.io/badge/macOS-Apple%20Silicon%20(12%2B)-black?style=flat-square" alt="macOS Apple Silicon 12+" />
+</p>
+
+---
+
+> **Inspiration:** The whole idea behind Nomore came from [Curbox](https://github.com/curbox-app/curbox-android). We loved how they framed the problem as **controlling your actions and usage** rather than just bluntly blocking them — adding deliberate friction and intentionality is far more effective than a hard wall alone. Nomore is an independent macOS fork of [Fokus](https://github.com/AtotheY/fokus) inspired by that philosophy. See the [implementation and validation plan](PLAN.md) and [notices](NOTICE.md).
+
+## Releases
+
+Download the latest packaged builds from the [**GitHub Releases**](https://github.com/Rezayov/Nomore/releases) page:
+
+| Download | Format | Best for |
+| --- | --- | --- |
+| [**Nomore.pkg**](https://github.com/Rezayov/Nomore/releases/latest) | macOS Installer | Standard installation into `/Applications/Nomore.app` |
+| [**Nomore-arm64.zip**](https://github.com/Rezayov/Nomore/releases/latest) | App Bundle Archive | Drag-and-drop into `/Applications` |
+
+> [!NOTE]
+> Preview releases are ad-hoc signed and not notarized by Apple. The installer places `Nomore.app` in `/Applications` without activating any blocking automatically.
+
+## Installation
+
+### Option 1: Install from Releases (Recommended)
+
+1. Open the [**Releases**](https://github.com/Rezayov/Nomore/releases) page and download **`Nomore.pkg`** (or **`Nomore-arm64.zip`**).
+2. **If using `Nomore.pkg`:**
+   - Double-click `Nomore.pkg` (if macOS blocks the unsigned installer, right-click `Nomore.pkg` → **Open**, or go to **System Settings → Privacy & Security** and click **Open Anyway**).
+   - Follow the installer prompts to install `Nomore.app` into `/Applications`.
+3. **If using `Nomore-arm64.zip`:**
+   - Unzip `Nomore-arm64.zip` and drag `Nomore.app` into `/Applications`.
+   - On first launch, right-click `Nomore.app` → **Open** (or allow it in **System Settings → Privacy & Security**).
+4. Open **Nomore** from `/Applications`.
+
+### Option 2: Build from Source
+
+Requires macOS (Apple Silicon), Apple Command Line Tools, a recent stable Rust toolchain, Node.js 22.12+, and npm. Run builds and tests as your normal user account:
 
 ```sh
-git clone https://github.com/Rezayov/Curbox.git
-cd Curbox
+git clone https://github.com/Rezayov/Nomore.git
+cd Nomore
 npm ci
 npm run build
 npm test
-npm run test:packaged
-open dist/Curbox.app
+open dist/Nomore.app
 ```
 
-The build produces a local app, a CPU-specific ZIP and a standard installer in `dist/`. The app uses an ad-hoc signature by default. The package is unsigned and this preview is not notarized. The package installs the app under Applications without activating any blocking. Prefer building locally until signed releases are available.
+This builds `dist/Nomore.app`, `dist/Nomore-arm64.zip`, and `dist/Nomore.pkg` locally.
 
-### Set up your first session
+## Features
 
-1. Review **Groups** and **Working hours** before enabling blocking. The social group and weekday 09:00–17:00 schedule start enabled. Add individual Mac apps by name and websites by domain. For a first trial, disable the schedule and choose a short manual session.
+- **Deliberate timed access**: Solve configurable math and Sudoku (4×4, 6×6, 9×9) challenges to unlock a distracting site or app for a chosen duration.
+- **Pomodoro sessions with alarms**: Run alternating focus sessions and breaks between each session, with customizable durations, session counts, live countdowns, and macOS sound + banner alarms at every session start, break, and completion.
+- **One-click Quit & Close Tab**: Quit a blocked Mac app directly from the focus screen, or close a blocked browser tab directly from the website overlay.
+- **Browser overlays**: Covers blocked sites even when a browser VPN or proxy is active.
+- **Working hours & Strict mode**: Automatic weekly schedules plus tamper-resistant strict sessions with background recovery.
+
+## Set up your first session
+
+1. Review **Groups** and **Working hours** before enabling blocking. The social group and weekday 09:00–17:00 schedule start enabled. Add individual Mac apps by name and websites by domain. For a first trial, disable the schedule and choose a short manual session or Pomodoro.
 2. Open **Settings → Blocker**. Choose an unlock sequence and save it. The default is three math questions starting at level seven. Enable blocking and approve the macOS administrator prompt. This installs a system service and can change name resolution for **every account on this Mac**. Use only on a Mac you administer.
-3. Start a session. Activating a blocked Mac app hides its window and opens Curbox. For websites, open Curbox from the menu bar and expand the group. A browser may show an ordinary connection error because the rule operates through the hosts file.
-4. Choose **Unblock** for one item and select 5, 10 or 15 minutes. **Take a break** also supports a whole-list break or a custom duration of 1–240 minutes. Each break requires a fresh challenge. The countdown begins after the last correct answer. Reopen the app or reload the page.
-5. Close the window to continue in the menu bar. Quitting Curbox stops native app protection. Website rules continue independently. Reopen Curbox after login to restore app monitoring.
+3. For website overlays and **Close tab**, choose **Settings → Blocker → Open Accessibility**, then add and allow Nomore in **System Settings → Privacy & Security → Accessibility**. Use **Check website blocking** to verify the running copy, active rules, and visible overlays. If macOS shows an enabled entry for an older local build, remove that entry and add the current app at the path the checker reports.
+4. Start a single session or a **Pomodoro** session. Activating a blocked Mac app hides it and opens a focus page where you can **Quit** the app, return to Nomore, or **Request timed access**. In a supported browser the overlay covers the blocked page with options to **Close tab** or **Request timed access**.
+5. Close the window to continue in the menu bar. In standard mode, quitting Nomore stops app protection, browser overlays, and Pomodoro alarms. The helper keeps enforcing hosts rules independently. Reopen Nomore after login to restore monitoring.
+
+### Strict mode
+
+On macOS 13 or later, open the packaged app and go to **Settings → Blocker → Strict mode**. If **Update blocker** is available, install the update first. If prompted, allow Nomore in **System Settings → Login Items** and try enabling Strict mode again.
+
+During a manual or scheduled strict session, Nomore refuses Quit from its menus and locks early ending, weaker rules and blocker removal in the app until the session ends. Puzzle-based timed access and closing the window still work. With its background item allowed, macOS runs a Nomore recovery agent that reopens the menu bar app after a force quit, crash or process kill, including a kill issued with `sudo`. The agent checks at five-second intervals during an active session and detects new sessions within about twenty seconds. Administrators retain control of the service and its recovery paths. [Abstand’s strict enforcement design](https://github.com/builder-group/abstand/blob/develop/docs/decisions/strict-enforcement-tamper-boundary.md)
 
 ## Design your unlock sequence
 
-In **Settings → Blocker**, add, remove, replace or reorder 1–10 steps, then select **Save sequence**. The sequence applies to every break. You can use only math, only Sudoku, or any mix. For example, try Math → Mini Sudoku → Math for one five-minute break. The timer only starts after all three are correct.
+In **Settings → Blocker**, add, remove, replace or reorder 1–10 steps, then select **Save sequence**. The sequence applies to every break. You can use only math, only Sudoku (4×4, 6×6, or 9×9), or any mix. The timer only starts after all steps are solved.
 
 ![Unlock settings with three math steps and two mini Sudoku steps](docs/lock-settings.png)
 
 - **Math** uses a shared starting level of 1–10. Sudoku steps leave the adaptive math level unchanged.
-- **Mini Sudoku** uses a new 4×4 board with 6, 8 or 10 blanks. Enter 1–4 once in each row, column and 2×2 box. Type into empty cells and use Tab or click to revisit an entry. Each board has exactly one solution.
-- **Progress** is shared across the sequence. A wrong submission replaces the current puzzle and starts a 15-second wait. Completed steps stay solved. Cancelling and requesting again starts over. The ten-minute limit applies to the whole sequence.
+- **Sudoku** supports 4×4 mini boards, 6×6 medium boards, and 9×9 classic boards. Type into empty cells and use Tab or click to revisit an entry. Each board has exactly one solution.
+- **Progress** is shared across the sequence. A wrong submission replaces the current puzzle and starts a 15-second wait. Completed steps stay solved. Cancelling and requesting again starts over.
 
 ![Fourth step of a five-step unlock](docs/mini.png)
-
-**Upgrading from 0.4.9** — Open the new app and choose **Settings → Blocker → Update blocker** if prompted. Approve the helper update. Your previous math count and level carry forward until you save a different sequence. Configure before starting focus to avoid the protection delay.
 
 ### Challenge and protection rules
 
 - Addition, multiplication, subtraction and squares use whole-number answers. Correct responses raise the level. A miss lowers it, rotates the question and starts a 15-second wait. Correct progress is retained. Reopening a challenge keeps the penalty and restarts the question count.
-- One active challenge lasts up to ten minutes. The helper holds the answer, original target and duration. It rejects stale answers and caps breaks at the session end. Time is elapsed wall time, including time away or asleep.
-- During focus, ending early, shortening a manual session, editing the schedule, disabling or removing protected items, removing or rearranging saved steps, or lowering puzzle difficulty require a 30-minute wait. Repeat the same change during the following ten minutes. No change happens automatically. A different protected request replaces the pending one. Other saved edits can clear it.
+- One active challenge lasts up to ten minutes (plus extra time for larger Sudoku grids). The helper holds the answer, original target and duration. It rejects stale answers and caps breaks at the session end. Time is elapsed wall time, including time away or asleep.
+- During standard focus, ending early, shortening a manual session, editing the schedule, disabling or removing protected items, removing or rearranging saved steps, or lowering puzzle difficulty require a 30-minute wait. Repeat the same change during the following ten minutes. No change happens automatically. A different protected request replaces the pending one. Other saved edits can clear it. Strict sessions lock those changes until the session ends.
 - Active breaks and settings persist. Incomplete challenges, penalties and delayed edit requests are in memory. Restarting the helper clears them. There is no password collection or hidden reinstall mechanism.
 
 ## How it works
 
 | Layer | Responsibility |
 | --- | --- |
-| React and Radix UI in a Tauri webview | Groups, schedules, challenges, settings, and timed access |
-| Rust desktop process | macOS menu bar, workspace notifications, native app hiding and local IPC |
-| Rust helper | Validates math and Sudoku, applies rules, persists deadlines and maintains the Curbox section in `/private/etc/hosts` |
+| React and Radix UI in a Tauri webview | Groups, schedules, Pomodoro timers, challenges, settings, and timed access |
+| Rust desktop process | macOS menu bar, Pomodoro alarms, workspace notifications, native app hiding/quitting, browser tab closing, and local IPC |
+| Rust helper | Validates math and Sudoku, applies rules and Pomodoro phases, persists deadlines and maintains the Nomore section in `/private/etc/hosts` |
+| Nomore recovery agent | Checks for active strict sessions and relaunches the desktop app in the menu bar |
 | macOS | Administrator authorization, launchd service management and workspace events |
 
-The helper listens on an owner-only Unix socket at `/var/run/io.github.rezayov.curbox.sock`. A break request returns a question. Each answer includes the current question ID. Only a completed challenge can apply the stored break. The owner account controls the service through this local interface. Other users share system-wide website effects.
+The helper listens on an owner-only Unix socket at `/var/run/io.github.rezayov.nomore.sock`. A break request returns a question. Each answer includes the current question ID. Only a completed challenge can apply the stored break. The owner account controls the service through this local interface. Other users share system-wide website effects.
 
-When focused, Curbox hides protected frontmost applications. It never force-quits them. Audio, calls and downloads can continue. Hosts rules cover configured domains, www variants and selected aliases. Cached pages, persistent connections, proxies, other hostnames or alternate resolvers can change the result. A loaded feed may remain usable after expiry. This build has no browser extension or page overlay.
+Hosts rules cover configured domains, `www` variants and selected aliases. An HTTP or SOCKS proxy can resolve destinations separately from macOS. With Accessibility enabled, Nomore detects blocked domains and their subdomains in visible browser tabs and covers the page independently of the connection. You can leave Xray, v2rayN or a browser VPN enabled. The overlay controls interaction with the visible page and lets you close the blocked tab directly. [Abstand’s browser overlay design](https://github.com/builder-group/abstand/blob/develop/docs/decisions/window-overlays.md)
 
 ### Privacy and energy
 
-Rules live in `/Library/Application Support/Curbox/rules.json`. The app caches rules and preferences under the user account, including `~/Library/Application Support/io.github.rezayov.curbox/`. Webview preferences use local storage. Challenge answers are not logged. No account, telemetry, automatic update requests or remote favicon downloads are required. Explicit DNS checks and links can use the network.
-
-App activation and wake notifications replace Fokus's one-second frontmost-app checks. The interface refreshes on focus, visibility changes and deadlines. The helper sleeps on its socket between requests, minute boundaries and deadlines. A once-per-minute consistency check remains. Temporary countdowns only run while needed. There are no scheduled Mac wakes or requests to inhibit sleep. **Overnight energy impact remains unmeasured.** See [the measurement protocol](PLAN.md#energy-validation).
+Rules live in `/Library/Application Support/Nomore/rules.json`. The app caches rules and preferences under the user account, including `~/Library/Application Support/io.github.rezayov.nomore/`. Webview preferences use local storage. Challenge answers and observed browser addresses are never logged. Overlay matching uses hostnames, and Nomore discards paths and query strings in memory. No account, telemetry, automatic update requests or remote favicon downloads are required. Explicit DNS checks and links can use the network.
 
 ## Removal and recovery
 
-**Uninstall the blocker before deleting the app.** In Settings → Blocker choose **Uninstall blocker**, confirm, and approve administrator authorization. This unloads the daemon, clears Curbox's hosts entries and removes the service files. The app preserves a local copy of your settings. Quit Curbox and move it to Trash. Remove the user support folder separately if you want to discard saved rules.
+**Uninstall the blocker before deleting the app.** In Settings → Blocker choose **Uninstall blocker**, confirm, and approve administrator authorization. This unloads the daemon, clears Nomore's hosts entries and removes the service files. The app preserves a local copy of your settings. Quit Nomore and move it to Trash. Remove the user support folder separately if you want to discard saved rules.
 
 If the app was already deleted, the installer also keeps an administrator recovery script with the helper. Review it before running from Terminal.
 
 ```sh
-sudo /bin/bash "/Library/Application Support/Curbox/uninstall-helper.sh"
+sudo /bin/bash "/Library/Application Support/Nomore/uninstall-helper.sh"
 ```
 
-If removal reports an error, keep the service files and inspect the message before retrying. Do not overwrite the entire hosts file. A successful removal leaves no Curbox launch daemon or Curbox hosts section.
-
-Administrator approval protects the installed service. The GUI can still be quit or moved independently. An administrator can remove the service, and a user who controls the clock or runs custom code can circumvent voluntary restrictions. This is a focus tool for a personal Mac.
+If removal reports an error, keep the service files and inspect the message before retrying. Do not overwrite the entire hosts file. A successful removal leaves no Nomore launch daemon or Nomore hosts section. If you used the script while the Strict mode background item was enabled, disable Nomore under **System Settings → Login Items** as well. The recovery agent requires a running blocker and an active strict session to reopen Nomore.
 
 ## Contributing
 

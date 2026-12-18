@@ -1,0 +1,108 @@
+.website-cover {
+  color-scheme: light dark;
+  --cover-background: #f4f7f3;
+  --cover-text: #192822;
+  --cover-secondary: #475b52;
+  --cover-accent: #dcebe1;
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  gap: 12px;
+  width: 100%;
+  height: 100vh;
+  height: 100dvh;
+  padding: clamp(10px, 5vh, 36px) clamp(12px, 5vw, 40px);
+  text-align: center;
+  color: var(--cover-text);
+  background:
+    radial-gradient(ellipse at 50% 0%, var(--cover-accent), transparent 68%),
+    var(--cover-background);
+}
+
+.website-cover-time,
+.website-cover-copy,
+.website-cover-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.website-cover-time {
+  gap: 7px;
+  color: var(--cover-secondary);
+  font-size: 13px;
+}
+
+.website-cover-copy {
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.website-cover-icon {
+  width: 52px;
+  height: 52px;
+  border-radius: 16px;
+  background-color: var(--cover-accent);
+}
+
+.website-cover h1 {
+  margin: 0;
+  font-size: clamp(1.45rem, 5vw, 3.2rem);
+  line-height: 1.12;
+  letter-spacing: -0.035em;
+  overflow-wrap: anywhere;
+}
+
+.website-cover p {
+  margin: 0;
+  color: var(--cover-secondary);
+  font-size: 14px;
+}
+
+.website-cover-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.website-cover-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+}
+
+.website-cover-actions button {
+  padding: 9px 16px;
+  border: 0;
+  border-radius: 99px;
+  background: var(--cover-accent);
+  color: var(--cover-text);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.website-cover-actions button.website-cover-close {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--cover-accent);
+}
+
+.website-cover-actions button:focus-visible {
+  outline: 2px solid var(--cover-secondary);
+}
+
+@media (prefers-color-scheme: dark) {
+  .website-cover {
+    --cover-background: #151d1a;
+    --cover-text: #edf5ef;
+    --cover-secondary: #b1c6b8;
+    --cover-accent: #2c4437;
+  }
+}
+
+@media (max-height: 230px) {
+  .website-cover-icon { display: none; }
+  .website-cover-copy { gap: 4px; }
+}

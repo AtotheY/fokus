@@ -1,24 +1,48 @@
+mod browser;
 mod identity_icons;
 mod mac_apps;
 mod menubar;
 mod puzzles;
+mod recovery;
+mod website_overlay;
 use fokus::*;
 use serde_json::{json, Value};
 use std::{
     fs,
-    io::{Read, Write},
-    net::Shutdown,
     os::unix::net::UnixStream,
     path::{Path, PathBuf},
     process::Command,
-    sync::Mutex,
+    sync::{
+        atomic::{AtomicI64, Ordering},
+        Mutex,
+    },
     time::Duration,
 };
 use tauri::{Manager, WebviewWindow};
 
 struct Store(Mutex<()>);
+#[derive(Default)]
+struct StrictSession(AtomicI64);
+
+fn record_strict(app: &tauri::AppHandle, state: &Value) {
+    app.state::<StrictSession>().0.store(
+        state["strictUntil"].as_i64().unwrap_or(0),
+        Ordering::Relaxed,
+    );
+}
+
+fn strict_active(app: &tauri::AppHandle) -> bool {
+    app.state::<StrictSession>().0.load(Ordering::Relaxed) > chrono::Local::now().timestamp()
+}
+
+fn desktop_status(mut state: Value, installed: bool) -> Value {
+    state["installed"] = json!(installed);
+    state["strictRecovery"] = json!(recovery::status());
+    state["browserAccess"] = json!(browser::authorized());
+    state
+}
 fn sandbox() -> Option<PathBuf> {
-    std::env::var_os("CURBOX_TEST_DIRECTORY").map(PathBuf::from)
+    std::env::var_os("NOMORE_TEST_DIRECTORY").map(PathBuf::from)
 }
 fn socket_path() -> PathBuf {
     sandbox()
@@ -57,23 +81,6 @@ fn pending(app: &tauri::AppHandle) -> Result<Rules, String> {
     }
     Ok(rules)
 }
-fn query(mut stream: UnixStream, action: &Value) -> Result<Value, String> {
-    stream
-        .set_read_timeout(Some(Duration::from_secs(6)))
-        .map_err(|e| e.to_string())?;
-    stream
-        .write_all(action.to_string().as_bytes())
-        .map_err(|e| e.to_string())?;
-    stream
-        .shutdown(Shutdown::Write)
-        .map_err(|e| e.to_string())?;
-    let response: Value =
-        serde_json::from_reader(stream.take(200000)).map_err(|e| e.to_string())?;
-    if let Some(s) = response["error"].as_str() {
-        return Err(s.into());
-    }
-    Ok(response)
-}
 fn cache_rules(app: &tauri::AppHandle, rules: &Value) -> Result<(), String> {
     let file = data(app)?.join("pending.json");
     let bytes = serde_json::to_vec(rules).map_err(|e| e.to_string())?;
@@ -107,22 +114,35 @@ async fn focus_request(app: tauri::AppHandle, action: Value) -> Result<Value, St
     tauri::async_runtime::spawn_blocking(move || {
         let store = app.state::<Store>();
         let _guard = store.0.lock().map_err(|_| "Storage is busy.")?;
+        let enable_strict = action == json!({"type":"strict", "enabled":true});
+        if enable_strict && sandbox().is_none() {
+            let stream = UnixStream::connect(socket_path())
+                .map_err(|_| "Connect the blocker before enabling strict mode.")?;
+            let state = query(stream, &json!({"type":"status"}))?;
+            if state["version"].as_u64().unwrap_or(0) < PROTOCOL_VERSION {
+                return Err("Update the blocker before enabling strict mode.".into());
+            }
+            recovery::enable()?;
+        }
         if let Ok(stream) = UnixStream::connect(socket_path()) {
             let mut state = match query(stream, &action) {
                 Ok(state) => state,
                 Err(error) if action["type"] == "status" => {
-                    let mut result = snapshot(
+                    let result = snapshot(
                         &pending(&app)?,
                         false,
                         Some(format!("The blocker stopped responding. {error}")),
                     );
-                    result["installed"] = json!(true);
-                    return Ok(result);
+                    return Ok(desktop_status(result, true));
                 }
                 Err(error) => return Err(error),
             };
-            if state.get("challenge").is_some() {
+            if state.get("rules").is_none() {
                 return Ok(state);
+            }
+            record_strict(&app, &state);
+            if action == json!({"type":"strict", "enabled":false}) {
+                recovery::disable();
             }
             if state["version"].as_u64().unwrap_or(0) >= 3 && action["type"] == "status" {
                 if let Err(error) = upgrade_installed_presets(&app, &mut state) {
@@ -130,7 +150,8 @@ async fn focus_request(app: tauri::AppHandle, action: Value) -> Result<Value, St
                 }
             }
             cache_rules(&app, &state["rules"])?;
-            if state["version"].as_u64().unwrap_or(1) < 4 {
+            let version = state["version"].as_u64().unwrap_or(1);
+            if version < 4 {
                 // Older helpers only understand math. Offer an in-place upgrade.
                 let rules: Rules =
                     serde_json::from_value(state["rules"].clone()).map_err(|e| e.to_string())?;
@@ -140,19 +161,20 @@ async fn focus_request(app: tauri::AppHandle, action: Value) -> Result<Value, St
                     state["problem"].as_str().map(String::from),
                 );
                 compatible["blocked"] = state["blocked"].clone();
-                compatible["needsUpdate"] = json!(true);
                 state = compatible;
             }
-            state["installed"] = json!(true);
+            if version < PROTOCOL_VERSION {
+                state["needsUpdate"] = json!(true);
+            }
             if action["type"] != "status" {
                 menubar::refresh(&app);
             }
-            return Ok(state);
+            return Ok(desktop_status(state, true));
         }
         let installed = sandbox().is_none() && Path::new(SERVICE).join("fokus-helper").exists();
         let mut rules = pending(&app)?;
         if action != json!({"type":"status"}) {
-            if action["type"] == "break" || action["type"] == "answer" {
+            if matches!(action["type"].as_str(), Some("break" | "answer" | "strict")) {
                 return Err("Connect the blocker first.".into());
             }
             if installed {
@@ -168,7 +190,7 @@ async fn focus_request(app: tauri::AppHandle, action: Value) -> Result<Value, St
             )
             .map_err(|e| e.to_string())?;
         }
-        let mut result = snapshot(
+        let result = snapshot(
             &rules,
             false,
             installed.then(|| {
@@ -176,14 +198,13 @@ async fn focus_request(app: tauri::AppHandle, action: Value) -> Result<Value, St
                     .into()
             }),
         );
-        result["installed"] = json!(installed);
-        Ok(result)
+        Ok(desktop_status(result, installed))
     })
     .await
     .map_err(|e| e.to_string())?
 }
 fn authorized(script: &Path, args: &[&Path]) -> Result<(), String> {
-    let source="on run argv\nset cmd to \"/bin/bash\"\nrepeat with a in argv\nset cmd to cmd & \" \" & quoted form of (contents of a)\nend repeat\ndo shell script cmd with administrator privileges with prompt \"Curbox needs administrator approval to install or remove its blocking service.\"\nend run";
+    let source="on run argv\nset cmd to \"/bin/bash\"\nrepeat with a in argv\nset cmd to cmd & \" \" & quoted form of (contents of a)\nend repeat\ndo shell script cmd with administrator privileges with prompt \"Nomore needs administrator approval to install or remove its blocking service.\"\nend run";
     let result = Command::new("/usr/bin/osascript")
         .args(["-e", source, "--"])
         .arg(script)
@@ -207,12 +228,24 @@ async fn configure_helper(app: tauri::AppHandle, install: bool) -> Result<(), St
         if sandbox().is_some() {
             return Err("Helper setup is disabled in a test workspace.".into());
         }
+        let current = UnixStream::connect(socket_path())
+            .ok()
+            .and_then(|stream| query(stream, &json!({"type":"status"})).ok());
+        if let Some(state) = &current {
+            record_strict(&app, state);
+        }
+        if strict_active(&app) {
+            return Err("The blocker can be changed after the strict session ends.".into());
+        }
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let bin = exe.parent().ok_or("Missing app bundle")?;
         let resources = bin.join("../Resources");
         let file = data(&app)?.join("pending.json");
         if install {
-            let rules = pending(&app)?;
+            let mut rules = pending(&app)?;
+            if !Path::new(SERVICE).join("rules.json").exists() {
+                rules.strict_mode = false;
+            }
             write_atomic(&file, &serde_json::to_vec(&rules).unwrap()).map_err(|e| e.to_string())?;
             authorized(
                 &resources.join("install-helper.sh"),
@@ -225,7 +258,7 @@ async fn configure_helper(app: tauri::AppHandle, install: bool) -> Result<(), St
             for _ in 0..40 {
                 if let Ok(s) = UnixStream::connect(socket_path()) {
                     if query(s, &json!({"type":"status"}))
-                        .is_ok_and(|v| v["version"].as_u64().unwrap_or(0) >= 4)
+                        .is_ok_and(|v| v["version"].as_u64().unwrap_or(0) >= PROTOCOL_VERSION)
                     {
                         menubar::refresh(&app);
                         return Ok(());
@@ -235,12 +268,11 @@ async fn configure_helper(app: tauri::AppHandle, install: bool) -> Result<(), St
             }
             Err("The helper was installed but has not started. Try reconnecting.".into())
         } else {
-            if let Ok(stream) = UnixStream::connect(socket_path()) {
-                if let Ok(state) = query(stream, &json!({"type":"status"})) {
-                    cache_rules(&app, &state["rules"])?;
-                }
+            if let Some(state) = current {
+                cache_rules(&app, &state["rules"])?;
             }
             authorized(&Path::new(SERVICE).join("uninstall-helper.sh"), &[])?;
+            recovery::disable();
             menubar::refresh(&app);
             Ok(())
         }
@@ -398,12 +430,23 @@ fn main() {
     use tauri::menu::{Menu, MenuItem, MenuItemKind};
     tauri::Builder::default()
         .manage(Store(Mutex::new(())))
+        .manage(StrictSession::default())
+        .manage(mac_apps::BlockedApp::default())
+        .manage(menubar::PomodoroAlarm::default())
         .setup(|app| {
+            website_overlay::install(app.handle());
             menubar::install(app)?;
-
+            if std::env::args_os().any(|arg| arg == "--recovered") {
+                app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            } else if let Some(window) = app.get_webview_window("main") {
+                window.show()?;
+            }
             Ok(())
         })
         .on_window_event(|window, event| {
+            if window.label() != "main" {
+                return;
+            }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 if window.hide().is_ok() {
@@ -416,6 +459,14 @@ fn main() {
         .menu(|app| {
             let menu = Menu::default(app)?;
             if let Some(MenuItemKind::Submenu(sub)) = menu.items()?.first() {
+                sub.remove_at(sub.items()?.len() - 1)?;
+                sub.append(&MenuItem::with_id(
+                    app,
+                    "app-quit",
+                    "Quit Nomore",
+                    true,
+                    Some("Cmd+Q"),
+                )?)?;
                 sub.insert(
                     &MenuItem::with_id(app, "settings", "Settings…", true, Some("Cmd+,"))?,
                     3,
@@ -424,7 +475,7 @@ fn main() {
             Ok(menu)
         })
         .on_menu_event(|app, e| match e.id().as_ref() {
-            "menu-quit" => app.exit(0),
+            "menu-quit" | "app-quit" => app.exit(0),
             "menu-open" => menubar::show(app, "open"),
             "menu-quick" => menubar::show(app, "quick"),
             "menu-add" => menubar::show(app, "add"),
@@ -433,6 +484,16 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             mac_apps::installed_apps,
+            mac_apps::take_blocked_app,
+            mac_apps::quit_blocked_app,
+            menubar::set_pomodoro_alarm,
+            menubar::play_pomodoro_alarm,
+            browser::open_browser_access_settings,
+            website_overlay::check_website_overlays,
+            website_overlay::request_website_break,
+            website_overlay::close_blocked_tab,
+            website_overlay::take_website_request,
+            recovery::open_login_items,
             identity_icons::app_icon,
             identity_icons::site_icon,
             mac_apps::open_game,
@@ -447,14 +508,16 @@ fn main() {
             open_website
         ])
         .build(tauri::generate_context!())
-        .expect("Could not open Curbox")
-        .run(|app, event| {
-            if let tauri::RunEvent::Reopen {
+        .expect("Could not open Nomore")
+        .run(|app, event| match event {
+            tauri::RunEvent::ExitRequested { api, .. } if strict_active(app) => {
+                api.prevent_exit();
+                menubar::show(app, "strict-quit");
+            }
+            tauri::RunEvent::Reopen {
                 has_visible_windows: false,
                 ..
-            } = event
-            {
-                menubar::show(app, "reopen");
-            }
+            } => menubar::show(app, "reopen"),
+            _ => {}
         });
 }

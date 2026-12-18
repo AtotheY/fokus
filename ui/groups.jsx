@@ -142,7 +142,6 @@ export function SessionGroups({
   delay,
   clock,
   onEdit,
-  request,
 }) {
   const groups = state.rules.groups;
   const [expanded, setExpanded] = useState(() => {
@@ -151,16 +150,6 @@ export function SessionGroups({
   });
   const [access, setAccess] = useState(null);
   const now = state.now;
-  useEffect(() => {
-    if (!request) return;
-    const g = groups.find(
-      (g) => enabled(g, now) && entries(g).some((e) => e.key === request.key),
-    );
-    if (g) {
-      setExpanded(g.id);
-      setAccess(request.key);
-    }
-  }, [request]);
   return (
     <section className="session-groups">
       <h2>What to block</h2>

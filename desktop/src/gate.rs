@@ -25,8 +25,8 @@ struct Challenge {
 impl Challenge {
     fn roll(&mut self, blanks: u8) {
         self.id = format!("{:016x}", fastrand::u64(..));
-        if self.steps[self.solved] == Step::Sudoku {
-            self.puzzle = Some(sudoku::generate(blanks));
+        if let Some(size) = self.steps[self.solved].sudoku_size() {
+            self.puzzle = Some(sudoku::generate(size, blanks));
             return;
         }
         self.puzzle = None;
@@ -83,6 +83,15 @@ impl Gate {
             if matches!(action, Action::Break { .. }) {
                 let mut preview = rules.clone();
                 preview.apply(action, now)?;
+                let steps = rules.steps();
+                let extra: i64 = steps
+                    .iter()
+                    .map(|s| match s {
+                        Step::Sudoku6 => 300,
+                        Step::Sudoku9 => 900,
+                        _ => 0,
+                    })
+                    .sum();
                 let mut q = Challenge {
                     action: req,
                     id: String::new(),
@@ -90,9 +99,9 @@ impl Gate {
                     answer: 0,
                     level: i64::from(rules.difficulty.clamp(1, 10)),
                     solved: 0,
-                    steps: rules.steps(),
+                    steps,
                     puzzle: None,
-                    expires: now + 600,
+                    expires: now + 600 + extra,
                 };
                 q.roll(rules.blanks);
                 self.pending = Some(q);
@@ -111,7 +120,7 @@ impl Gate {
                         questions,
                         difficulty,
                     } => {
-                        rules.steps().contains(&Step::Sudoku)
+                        rules.steps().iter().any(|s| s.is_sudoku())
                             || *questions < rules.questions
                             || *difficulty < rules.difficulty
                     }
@@ -132,7 +141,16 @@ impl Gate {
                             }
                             | Action::Remove { .. }
                     )
-                    || matches!(action,Action::Focus{minutes} if now+i64::from(minutes)*60 < rules.focus_until);
+                    || matches!(action, Action::Focus { minutes } if now + i64::from(minutes) * 60 < rules.manual_end(now))
+                    || matches!(action, Action::Pomodoro { focus_minutes, break_minutes, sessions } if {
+                        let next = crate::Pomodoro { started_at: now, focus_minutes, break_minutes, sessions };
+                        rules.focusing(at) && (next.end() < rules.manual_end(now) || sessions > 1)
+                    });
+                if rules.strict_until(at).is_some()
+                    && (weakens || matches!(action, Action::Strict { enabled: false }))
+                {
+                    return Err("This change is locked until the strict session ends.".into());
+                }
                 if weakens && rules.focusing(at) {
                     let when = match &self.change {
                         Some((old, deadline)) if *old == req && now < deadline + 600 => *deadline,
@@ -153,6 +171,9 @@ impl Gate {
             "steps":q.steps, "kind":q.steps[q.solved], "wait":(self.penalty-now).max(0)});
         if let Some(p) = &q.puzzle {
             prompt["board"] = json!(p.clues);
+            prompt["size"] = json!(p.size.side());
+            prompt["boxRows"] = json!(p.size.box_rows());
+            prompt["boxCols"] = json!(p.size.box_cols());
         } else {
             prompt["question"] = json!(q.question);
             prompt["level"] = json!(q.level);
@@ -217,6 +238,53 @@ mod tests {
         assert!(matches!(
             g.check(stop, &r, 1900),
             Ok(Decision::Apply(Action::EndFocus))
+        ));
+    }
+    #[test]
+    fn strict_session_rejects_weakening_until_end_even_during_a_break() {
+        let mut r = session();
+        r.strict_mode = true;
+        r.break_until = 3500;
+        let mut g = Gate::default();
+        for action in [
+            json!({"type":"strict","enabled":false}),
+            json!({"type":"endFocus"}),
+            json!({"type":"group","change":{"op":"toggle","id":1,"enabled":false}}),
+            json!({"type":"math","questions":1,"difficulty":1}),
+        ] {
+            for now in [100, 2000, 4999] {
+                assert!(
+                    matches!(g.check(action.clone(), &r, now), Err(error) if error.contains("strict session"))
+                );
+            }
+        }
+        let focus = json!({"type":"focus","minutes":1});
+        assert!(
+            matches!(g.check(focus.clone(), &r, 2000), Err(error) if error.contains("strict session"))
+        );
+        assert!(matches!(
+            g.check(focus, &r, 4999),
+            Ok(Decision::Apply(Action::Focus { minutes: 1 }))
+        ));
+        assert!(matches!(
+            g.check(begin(), &r, 2000),
+            Ok(Decision::Prompt(_))
+        ));
+        assert!(matches!(
+            g.check(json!({"type":"strict","enabled":false}), &r, 5000),
+            Ok(Decision::Apply(Action::Strict { enabled: false }))
+        ));
+        let pomo = json!({"type":"pomodoro","focusMinutes":25,"breakMinutes":5,"sessions":4});
+        assert!(
+            matches!(g.check(pomo.clone(), &r, 2000), Err(error) if error.contains("strict session"))
+        );
+        assert!(matches!(
+            g.check(pomo, &r, 5000),
+            Ok(Decision::Apply(Action::Pomodoro {
+                focus_minutes: 25,
+                break_minutes: 5,
+                sessions: 4
+            }))
         ));
     }
     #[test]
@@ -312,6 +380,66 @@ mod tests {
         let last = solve(&g);
         assert!(matches!(
             g.check(last, &r, 21),
+            Ok(Decision::Apply(Action::Break {
+                minutes: 5,
+                site: None
+            }))
+        ));
+    }
+
+    #[test]
+    fn bigger_sudoku_steps_return_sized_boards_and_enforce_weakening_protection() {
+        let mut r = session();
+        let mut g = Gate::default();
+        r.apply(
+            Action::Lock {
+                sequence: vec![Step::Sudoku6, Step::Sudoku9],
+                difficulty: 7,
+                blanks: 10,
+            },
+            1,
+        )
+        .unwrap();
+        // Downgrading 6x6/9x9 to math or smaller Sudoku during focus is protected.
+        assert!(g
+            .check(json!({"type":"math","questions":2,"difficulty":7}), &r, 1)
+            .is_err());
+        assert!(g
+            .check(
+                json!({"type":"lock","sequence":["sudoku","sudoku6"],"difficulty":7,"blanks":10}),
+                &r,
+                1
+            )
+            .is_err());
+
+        let Ok(Decision::Prompt(v)) = g.check(begin(), &r, 2) else {
+            panic!()
+        };
+        let q = &v["challenge"];
+        assert_eq!(q["kind"], "sudoku6");
+        assert_eq!(q["size"], 6);
+        assert_eq!(q["boxRows"], 2);
+        assert_eq!(q["boxCols"], 3);
+        assert_eq!(q["board"].as_array().unwrap().len(), 36);
+
+        let solve = |gate: &Gate| {
+            let item = gate.pending.as_ref().unwrap();
+            json!({"type":"answer","id":item.id,"answer":item.puzzle.as_ref().unwrap().solution})
+        };
+        let first = solve(&g);
+        let Ok(Decision::Prompt(v)) = g.check(first, &r, 3) else {
+            panic!()
+        };
+        let q = &v["challenge"];
+        assert_eq!(q["kind"], "sudoku9");
+        assert_eq!(q["size"], 9);
+        assert_eq!(q["boxRows"], 3);
+        assert_eq!(q["boxCols"], 3);
+        assert_eq!(q["board"].as_array().unwrap().len(), 81);
+
+        let second = solve(&g);
+        assert!(matches!(
+            g.check(second, &r, 4),
             Ok(Decision::Apply(Action::Break {
                 minutes: 5,
                 site: None

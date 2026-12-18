@@ -43,14 +43,33 @@
   margin: 14px 0 18px;
   flex-wrap: wrap;
 }
+.sudoku-help {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  font-size: 13px;
+  margin: 8px 0 0;
+}
+.sudoku-remaining {
+  color: var(--gray-11);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
 .mini-board {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(var(--sudoku-size, 4), 1fr);
   margin: 14px auto;
   width: min(216px, 100%);
   border: 2px solid var(--gray-10);
   border-radius: 8px;
   overflow: hidden;
+}
+.mini-board.sudoku-6 {
+  width: min(306px, 100%);
+}
+.mini-board.sudoku-9 {
+  width: min(414px, 100%);
 }
 .mini-board > * {
   display: grid;
@@ -68,21 +87,33 @@
   background: var(--gray-3);
   color: var(--gray-12);
 }
-.mini-board > :nth-child(4n + 2) {
+.mini-board.sudoku-6 > * {
+  font-size: 19px;
+}
+.mini-board.sudoku-9 > * {
+  font-size: 16px;
+}
+.mini-board > [data-box-right] {
   border-right: 2px solid var(--gray-10);
 }
-.mini-board > :nth-child(4n) {
+.mini-board > [data-edge-right] {
   border-right: 0;
 }
-.mini-board > :nth-child(n + 5):nth-child(-n + 8) {
+.mini-board > [data-box-bottom] {
   border-bottom: 2px solid var(--gray-10);
 }
-.mini-board > :nth-child(n + 13) {
+.mini-board > [data-edge-bottom] {
   border-bottom: 0;
+}
+.mini-board > span[data-peer] {
+  background: var(--gray-4);
 }
 .mini-board input {
   background: var(--color-panel-solid);
   color: var(--blue-11);
+}
+.mini-board input[data-peer] {
+  background: var(--blue-2);
 }
 .mini-board input:focus {
   outline: none;

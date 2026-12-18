@@ -277,7 +277,7 @@ impl Rules {
                     || app.name.trim().is_empty()
                     || app.name.len() > 150
                     || [
-                        "io.github.rezayov.curbox",
+                        "io.github.rezayov.nomore",
                         "com.apple.finder",
                         "com.apple.loginwindow",
                         "com.apple.dock",

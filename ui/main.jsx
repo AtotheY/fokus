@@ -21,6 +21,8 @@ import {
   Sun,
   ShieldCheck,
   Check,
+  Timer,
+  Volume2,
   X as Close,
 } from "lucide-react";
 import { Unlock } from "./unlock";
@@ -29,9 +31,12 @@ import { ScopePreview, WebsiteCheck, useBreakPause } from "./website";
 import { Groups, SessionGroups } from "./groups";
 import { DailyShelf } from "./library";
 import { Activities } from "./activities";
+import { IdentityIcon } from "./identity";
+import { WebsiteOverlay } from "./website-overlay";
 import "@radix-ui/themes/styles.css";
 import "./style.css";
 import "./workspace.css";
+import "./blocked-app.css";
 import { workdayProgress } from "./daylight";
 
 const days = [
@@ -53,6 +58,15 @@ const clock = (t) =>
     hour: "numeric",
     minute: "2-digit",
   }).format(new Date(t * 1000));
+const formatRemaining = (seconds) => {
+  const s = Math.max(0, Math.ceil(seconds));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = s % 60;
+  return h > 0
+    ? `${h}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}`
+    : `${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
+};
 const when = (t) => {
   const date = new Date(t * 1000),
     now = new Date();
@@ -224,11 +238,16 @@ function App() {
   const [page, setPage] = useState("Overview"),
     [state, setState] = useState(null),
     [selectedGroup,setSelectedGroup] = useState(null),
-    [accessRequest,setAccessRequest] = useState(null),
+    [blockedApp, setBlockedApp] = useState(null),
     [dialog, setDialog] = useState(null),
     [site, setSite] = useState(""),
     [duration, setDuration] = useState(5),
     [customDuration, setCustomDuration] = useState(false),
+    [pomoFocus, setPomoFocus] = useState(25),
+    [pomoBreak, setPomoBreak] = useState(5),
+    [pomoSessions, setPomoSessions] = useState(4),
+    [pomoAlarm, setPomoAlarm] = useState(() => localStorage.getItem("nomore.pomodoroAlarm") !== "false"),
+    [clockNow, setClockNow] = useState(() => Math.floor(Date.now() / 1000)),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false),
     [toast, setToast] = useState(null);
@@ -236,7 +255,8 @@ function App() {
     revision = useRef(0),
     inFlight = useRef(false),
     toastTimer = useRef(),
-    dialogTrigger = useRef(null);
+    dialogTrigger = useRef(null),
+    blockedHeading = useRef(null);
   const notify = (message, undo, label = "Undo") => {
     clearTimeout(toastTimer.current);
     setToast({ message, undo, label });
@@ -258,6 +278,9 @@ function App() {
       });
       if (seq === revision.current) {
         setState(next);
+        if (next.ready) {
+          setBlockedApp((key) => next.blockedApps?.includes(key) ? key : null);
+        }
       }
     } catch (e) {
       if (seq === revision.current) {
@@ -277,6 +300,8 @@ function App() {
   }
   useEffect(() => {
     refresh();
+    revealBlockedApp();
+    revealWebsiteRequest();
     const visibleRefresh = () => {
       if (!document.hidden) refresh();
     };
@@ -287,11 +312,30 @@ function App() {
       document.removeEventListener("visibilitychange", visibleRefresh);
     };
   }, []);
+  useEffect(() => {
+    invoke("set_pomodoro_alarm", { enabled: pomoAlarm }).catch(() => {});
+  }, [pomoAlarm]);
+  useEffect(() => {
+    const onPomodoro = (e) => {
+      if (e.detail?.message) notify(e.detail.message);
+      refresh();
+    };
+    window.addEventListener("fokus-pomodoro", onPomodoro);
+    return () => window.removeEventListener("fokus-pomodoro", onPomodoro);
+  }, []);
+  useEffect(() => {
+    if (!state?.pomodoro) return;
+    setClockNow(Math.floor(Date.now() / 1000));
+    const interval = setInterval(() => {
+      setClockNow(Math.floor(Date.now() / 1000));
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [Boolean(state?.pomodoro)]);
   // Redraw at access and schedule boundaries, even if the window stays open.
   useEffect(() => {
     if (!state) return;
     const deadlines = [state.transition, state.sessionEnd, state.rules.focusUntil,
-      state.rules.breakUntil, ...Object.values(state.rules.siteBreaks || {})]
+      state.rules.breakUntil, state.pomodoro?.phaseEnd, ...Object.values(state.rules.siteBreaks || {})]
       .filter(t => t > state.now);
     if (!deadlines.length) return;
     const timer = setTimeout(() => { if (!document.hidden) refresh(); },
@@ -301,8 +345,33 @@ function App() {
   function navigate(target) {
     if (target === "Settings" && page !== "Settings") priorPage.current = page;
     setPage(target);
-    setAccessRequest(null);
+    setBlockedApp(null);
     setError("");
+  }
+  async function revealBlockedApp() {
+    try {
+      const key = await invoke("take_blocked_app");
+      if (key) {
+        dismiss();
+        setBlockedApp(key);
+        refresh();
+      }
+    } catch (e) {
+      report(e);
+    }
+  }
+  async function revealWebsiteRequest() {
+    try {
+      const domain = await invoke("take_website_request");
+      if (!domain) return;
+      if (challenge || inFlight.current) {
+        notify("Finish or close the current challenge first.");
+        return;
+      }
+      openDialog("break", domain);
+    } catch (e) {
+      report(e);
+    }
   }
   useEffect(() => {
     const settings = () => navigate("Settings"),
@@ -323,6 +392,18 @@ function App() {
           navigate(priorPage.current);
       };
     const menu = async (e) => {
+      if (e.detail === "blocked-app") {
+        revealBlockedApp();
+        return;
+      }
+      if (e.detail === "website-break") {
+        revealWebsiteRequest();
+        return;
+      }
+      if (e.detail === "strict-quit") {
+        notify("Nomore stays open until the strict session ends.");
+        return;
+      }
       if (inFlight.current) return;
       if (e.detail === "reopen") {
         refresh();
@@ -344,11 +425,6 @@ function App() {
           action: { type: "status" },
         });
         setState(next);
-        if (typeof e.detail === "string" && e.detail.startsWith("allow/")) {
-          const site = e.detail.slice(6);
-          if ([...next.blocked,...(next.blockedApps||[])].includes(site)) setAccessRequest({key:site});
-          return;
-        }
         if (e.detail !== "quick" || !next.ready || next.problem) return;
         if (!next.rules.groups?.some(g=>g.sites.length||g.apps.length)) {
           openDialog("add");
@@ -368,7 +444,12 @@ function App() {
       window.removeEventListener("fokus-settings", settings);
       window.removeEventListener("keydown", key);
     };
-  }, [page, dialog]);
+  }, [page, dialog, Boolean(challenge)]);
+  const appName = (key) => {
+    const id = key?.slice(4);
+    return state?.rules.groups?.flatMap((group) => group.apps)
+      .find((app) => app.id === id)?.name || id;
+  };
   async function act(action, message, undo, label) {
     if (inFlight.current) return false;
     inFlight.current = true;
@@ -378,14 +459,23 @@ function App() {
     try {
       const next = await invoke("focus_request", { action });
       if (next.challenge) {
-        setChallenge({...next.challenge, target: challenge?.target || action.site || "All blocked items", minutes: challenge?.minutes || action.minutes});
+        const target = action.site?.startsWith("app:") ? appName(action.site) : action.site;
+        setChallenge({
+          ...next.challenge,
+          target: action.type === "answer" ? challenge.target : target || "All blocked items",
+          minutes: action.type === "answer" ? challenge.minutes : action.minutes,
+        });
         dismiss();
-        setAccessRequest(null);
         return true;
       }
       if (action.type === "answer") {
         setChallenge(null);
-        notify("Timed access started.");
+        if (blockedApp && !next.blockedApps?.includes(blockedApp)) {
+          setBlockedApp(null);
+          notify(`Timed access started. Reopen ${appName(blockedApp)}.`);
+        } else {
+          notify("Timed access started.");
+        }
       }
       setState(next);
       if (next.problem) {
@@ -396,10 +486,30 @@ function App() {
       return true;
     } catch (e) {
       setError(String(e));
+      if (action.type === "strict") {
+        try {
+          setState(await invoke("focus_request", { action: { type: "status" } }));
+        } catch { /* Keep the original error visible. */ }
+      }
       return false;
     } finally {
       setBusy(false);
       inFlight.current = false;
+    }
+  }
+  async function quitBlockedApp() {
+    if (!blockedApp || busy) return;
+    const name = appName(blockedApp);
+    setBusy(true);
+    setError("");
+    try {
+      await invoke("quit_blocked_app", { id: blockedApp });
+      navigate("Overview");
+      notify(`Quit ${name}.`);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
     }
   }
   function openDialog(type, domain) {
@@ -443,17 +553,33 @@ function App() {
     now = state?.now || 0,
     ready = state?.ready,
     scheduled = state?.scheduled,
-    manual = r?.focusUntil > now,
+    pomo = state?.pomodoro || null,
+    inPomoBreak = pomo?.kind === "break",
+    manual = r?.focusUntil > now || !!pomo,
     focusing = scheduled || manual,
     paused = focusing && r?.breakUntil > now;
   const progress = workdayProgress(now, r?.schedule);
   const daylight = Math.sin(Math.PI * progress);
   const validDuration = Number.isInteger(duration) && duration >= 1 && duration <= 240;
+  const validPomodoro =
+    Number.isInteger(pomoFocus) && pomoFocus >= 1 && pomoFocus <= 120 &&
+    Number.isInteger(pomoBreak) && pomoBreak >= 1 && pomoBreak <= 60 &&
+    Number.isInteger(pomoSessions) && pomoSessions >= 1 && pomoSessions <= 12;
+  const pomoTotalSeconds = validPomodoro
+    ? (pomoSessions * pomoFocus + (pomoSessions - 1) * pomoBreak) * 60
+    : 0;
   const fault = state?.problem;
-  const active = ready && focusing && !paused && !fault;
+  const active = ready && focusing && !paused && !inPomoBreak && !fault;
+  const strict = state?.strictUntil > now;
+  const appBlocked = state?.blockedApps?.includes(blockedApp);
+  useEffect(() => {
+    if (!challenge) blockedHeading.current?.focus();
+  }, [blockedApp, appBlocked]);
+  const appBreak = dialog?.domain?.startsWith("app:");
   const durationBlocked =
     ((dialog?.type === "focus" || dialog?.type === "break") && !validDuration) ||
-    (dialog?.type === "break" && (wait > 0 || !active));
+    (dialog?.type === "pomodoro" && !validPomodoro) ||
+    (dialog?.type === "break" && (wait > 0 || (appBreak ? !state?.blockedApps?.includes(dialog.domain) : !active)));
   const hasItems=r?.groups?.some(g=>g.sites.length||g.apps.length);
   function focusSummary() {
     if (fault)
@@ -485,6 +611,15 @@ function App() {
         "Add website",
         Plus,
       ];
+    if (pomo && inPomoBreak) {
+      const remaining = Math.max(0, pomo.phaseEnd - Math.max(now, clockNow));
+      return [
+        "Break · " + formatRemaining(remaining),
+        "Sites and apps are open until " + clock(pomo.phaseEnd) + ". Session " + (pomo.session + 1) + " of " + pomo.sessions + " starts next.",
+        "Start next focus",
+        Coffee,
+      ];
+    }
     if (paused)
       return [
         "On a break",
@@ -496,6 +631,19 @@ function App() {
         "Resume session",
         Play,
       ];
+    if (active && pomo) {
+      const remaining = Math.max(0, pomo.phaseEnd - Math.max(now, clockNow));
+      const counts = [[state.blocked.length,"site"],[state.blockedApps?.length||0,"app"]].filter(([n])=>n).map(([n,label])=>n+" "+label+(n===1?"":"s"));
+      const nextStep = pomo.session < pomo.sessions
+        ? "Break at " + clock(pomo.phaseEnd)
+        : "Finishes at " + clock(pomo.phaseEnd);
+      return [
+        formatRemaining(remaining),
+        (counts.length ? counts.join(" and ") + " blocked · " : "") + nextStep,
+        "Take a break",
+        Coffee,
+      ];
+    }
     if (active) {
       const counts = [[state.blocked.length,"site"],[state.blockedApps?.length||0,"app"]].filter(([n])=>n).map(([n,label])=>n+" "+label+(n===1?"":"s"));
       const end = state.sessionEnd;
@@ -551,6 +699,13 @@ function App() {
     const action =
       dialog.type === "add"
         ? { type: "add", site }
+        : dialog.type === "pomodoro"
+          ? {
+              type: "pomodoro",
+              focusMinutes: pomoFocus,
+              breakMinutes: pomoBreak,
+              sessions: pomoSessions,
+            }
         : dialog.type === "break"
           ? { type: "break", minutes: duration, site: dialog.domain || null }
           : { type: "focus", minutes: duration };
@@ -559,6 +714,8 @@ function App() {
         action,
         dialog.type === "add"
           ? "Website added."
+          : dialog.type === "pomodoro"
+            ? `Pomodoro started (${pomoSessions} × ${pomoFocus} min).`
           : dialog.type === "break"
             ? dialog.domain
               ? (names[dialog.domain] || dialog.domain) +
@@ -567,7 +724,7 @@ function App() {
                 "."
               : "Timed break started."
             : "Session started.",
-        dialog.type === "break" && dialog.domain
+        dialog.type === "break" && dialog.domain && !appBreak
           ? () => invoke("open_website", { site: dialog.domain }).catch(report)
           : undefined,
         "Open site",
@@ -584,12 +741,27 @@ function App() {
       className="theme"
     >
       {challenge && <Unlock key={challenge.id} prompt={challenge} close={() => setChallenge(null)} submit={answer => act(answer)} busy={busy} error={error} />}
-      <div className="shell">
+      {appBlocked ? (
+        <main className="blocked-app" aria-labelledby="blocked-app-title">
+          <div className="blocked-app-time"><Clock3 size={16} /> Focus ends {when(state.sessionEnd)}</div>
+          <div className="blocked-app-message">
+            <IdentityIcon appId={blockedApp.slice(4)} />
+            <h1 id="blocked-app-title" tabIndex={-1} ref={blockedHeading}>{appName(blockedApp)} can wait</h1>
+            <p>This app is on your block list for the current focus session.</p>
+            {error && !dialog && !challenge && <p className="error" role="alert">{error}</p>}
+          </div>
+          <div className="blocked-app-actions">
+            <Button size="3" variant="soft" onClick={() => navigate("Overview")}>Open Nomore</Button>
+            <Button size="3" variant="soft" onClick={quitBlockedApp} disabled={busy}>Quit {appName(blockedApp)}</Button>
+            <Button size="3" onClick={() => openDialog("break", blockedApp)} disabled={busy}>Request timed access</Button>
+          </div>
+        </main>
+      ) : <div className="shell">
         <aside>
           <div className="brand">
             <img src={"icons/" + appearance.prefs.icon + ".png"} alt="" />
             <div className="brand-label">
-              <div className="brand-title"><strong className="wordmark">Curbox</strong></div>
+              <div className="brand-title"><strong className="wordmark">Nomore</strong></div>
               <span className="today">{new Date((now || Date.now() / 1000) * 1000).toLocaleDateString(undefined, {
                 weekday: "long", month: "short", day: "numeric",
               })}</span>
@@ -633,6 +805,9 @@ function App() {
                 installed={state.installed ?? ready}
                 blockingSites={ready && !state.problem && state.blocked.length > 0}
                 needsUpdate={state.needsUpdate}
+                strict={strict}
+                strictRecovery={state.strictRecovery}
+                browserAccess={state.browserAccess}
                 busy={busy}
                 configure={configure}
                 back={() => navigate(priorPage.current)}
@@ -664,8 +839,10 @@ function App() {
                   <div className="landscape" aria-hidden="true"><span className="sun-disc" /></div>
                   <div className="hero-inner">
                     {(!ready || paused || scheduled || manual) && <div className="hero-state">
-                      {paused && ready ? (
+                      {(paused || inPomoBreak) && ready ? (
                         <Coffee />
+                      ) : pomo ? (
+                        <Timer />
                       ) : scheduled ? (
                         <CalendarClock />
                       ) : (
@@ -673,20 +850,47 @@ function App() {
                       )}
                       {!ready
                         ? "Mac setup"
+                        : inPomoBreak && ready
+                          ? `Pomodoro break · ${pomo.session} of ${pomo.sessions} done`
+                          : pomo && ready
+                            ? `Pomodoro · Session ${pomo.session} of ${pomo.sessions}`
                         : paused && ready
                           ? "Timed break"
                           : scheduled
                             ? "Working hours"
                             : "Timed session"}
                     </div>}
-                    <h1>{title}</h1>
+                    <h1 className={pomo ? "pomo-clock" : undefined}>{title}</h1>
                     <p>{detail}</p>
+                    {pomo && (
+                      <div className="pomo-steps" aria-label={`Pomodoro progress: session ${pomo.session} of ${pomo.sessions}`}>
+                        {Array.from({ length: pomo.sessions }, (_, idx) => {
+                          const step = idx + 1;
+                          const stateClass = step < pomo.session || (inPomoBreak && step === pomo.session)
+                            ? "done"
+                            : !inPomoBreak && step === pomo.session
+                              ? "active"
+                              : "";
+                          return <span key={step} className={"pomo-dot " + stateClass} />;
+                        })}
+                      </div>
+                    )}
                     <div className="hero-actions">
-                      <Button disabled={busy} onClick={primary}>
-                        <HeroIcon size={15} />
-                        {busy && !ready ? "Connecting" : actionText}
-                      </Button>
-                      {ready && scheduled && !fault && (
+                      {!inPomoBreak && (
+                        <Button disabled={busy} onClick={primary}>
+                          <HeroIcon size={15} />
+                          {busy && !ready ? "Connecting" : actionText}
+                        </Button>
+                      )}
+                      {ready && hasItems && !focusing && !fault && !state.skipped && (
+                        <button
+                          disabled={busy}
+                          onClick={() => openDialog("pomodoro")}
+                        >
+                          Start Pomodoro
+                        </button>
+                      )}
+                      {ready && scheduled && !fault && !strict && (
                         <button
                           disabled={busy}
                           onClick={() => openDialog("finish")}
@@ -694,20 +898,20 @@ function App() {
                           Finish early
                         </button>
                       )}
-                      {manual && !scheduled && active && (
+                      {manual && !scheduled && (active || inPomoBreak) && !strict && (
                         <button
                           onClick={() =>
-                            act({ type: "endFocus" }, "Session ended.")
+                            act({ type: "endFocus" }, pomo ? "Pomodoro ended." : "Session ended.")
                           }
                         >
-                          End session
+                          {pomo ? "End Pomodoro" : "End session"}
                         </button>
                       )}
                     </div>
                   </div>
                 </section>
                 {state.needsUpdate&&<Button onClick={()=>configure(true)} disabled={busy}>Update blocker to edit groups</Button>}
-                <SessionGroups state={state} active={active} busy={busy} act={act} clock={clock} delay={appearance.prefs.breakPause} request={accessRequest} onEdit={id=>{setSelectedGroup(id);navigate("Groups")}}/>
+                <SessionGroups state={state} active={active} busy={busy} act={act} clock={clock} delay={appearance.prefs.breakPause} onEdit={id=>{setSelectedGroup(id);navigate("Groups")}}/>
               </>
             )}
             {r && error && !dialog && (
@@ -717,7 +921,7 @@ function App() {
             )}
           </div>
         </main>
-      </div>
+      </div>}
       <Dialog.Root
         open={!!dialog}
         onOpenChange={(v) => {
@@ -739,11 +943,12 @@ function App() {
                     {
                       add: "Add a website",
                       focus: "Start session",
+                      pomodoro: "Start Pomodoro",
                       uninstall: "Uninstall blocker?",
                       check: "Check " + dialog.domain,
                       finish: "Finish working early?",
                       break: dialog.domain
-                        ? "Allow " + (names[dialog.domain] || dialog.domain)
+                        ? "Allow " + (appBreak ? appName(dialog.domain) : names[dialog.domain] || dialog.domain)
                         : "Take a break",
                     }[dialog.type]
                   }
@@ -766,6 +971,7 @@ function App() {
                     uninstall:
                       "Administrator approval is required. Your sites will be unblocked. Your list and working hours will be saved.",
                     focus: "How long would you like to block distractions?",
+                    pomodoro: "Run alternating focus sessions and breaks with an alarm at each transition.",
                     check:
                       "Compare the blocking rule with the address macOS returns.",
                     finish: state.needsUpdate
@@ -797,9 +1003,96 @@ function App() {
                   ready={ready}
                   expected={state?.blocked.includes(dialog.domain)}
                 />
+              ) : dialog.type === "pomodoro" ? (
+                <div className="pomo-form">
+                  <div className="pomo-mode" role="group" aria-label="Session mode">
+                    <button type="button" aria-pressed={false} onClick={() => openDialog("focus")}>Single session</button>
+                    <button type="button" aria-pressed={true}>Pomodoro</button>
+                  </div>
+                  <div className="pomo-field">
+                    <span>Focus session (min)</span>
+                    <div className="pomo-presets" role="group" aria-label="Focus duration">
+                      {[15, 25, 45, 50].map((m) => (
+                        <button key={m} type="button" aria-pressed={pomoFocus === m} onClick={() => setPomoFocus(m)}>
+                          {m}m
+                        </button>
+                      ))}
+                      <input
+                        aria-label="Custom focus minutes"
+                        type="number" min="1" max="120" step="1"
+                        value={pomoFocus ?? ""}
+                        onChange={(e) => setPomoFocus(e.target.value ? e.target.valueAsNumber : null)}
+                      />
+                    </div>
+                  </div>
+                  <div className="pomo-field">
+                    <span>Break between sessions (min)</span>
+                    <div className="pomo-presets" role="group" aria-label="Break duration">
+                      {[5, 10, 15].map((m) => (
+                        <button key={m} type="button" aria-pressed={pomoBreak === m} onClick={() => setPomoBreak(m)}>
+                          {m}m
+                        </button>
+                      ))}
+                      <input
+                        aria-label="Custom break minutes"
+                        type="number" min="1" max="60" step="1"
+                        value={pomoBreak ?? ""}
+                        onChange={(e) => setPomoBreak(e.target.value ? e.target.valueAsNumber : null)}
+                      />
+                    </div>
+                  </div>
+                  <div className="pomo-field">
+                    <span>Sessions</span>
+                    <div className="pomo-presets" role="group" aria-label="Number of sessions">
+                      {[2, 3, 4, 6].map((n) => (
+                        <button key={n} type="button" aria-pressed={pomoSessions === n} onClick={() => setPomoSessions(n)}>
+                          {n}
+                        </button>
+                      ))}
+                      <input
+                        aria-label="Custom sessions"
+                        type="number" min="1" max="12" step="1"
+                        value={pomoSessions ?? ""}
+                        onChange={(e) => setPomoSessions(e.target.value ? e.target.valueAsNumber : null)}
+                      />
+                    </div>
+                  </div>
+                  <div className="pomo-alarm-row">
+                    <label>
+                      <Switch
+                        checked={pomoAlarm}
+                        aria-label="Alarm for each session and break"
+                        onCheckedChange={(checked) => {
+                          setPomoAlarm(checked);
+                          localStorage.setItem("nomore.pomodoroAlarm", String(checked));
+                        }}
+                      />
+                      <span>Alarm for each session &amp; break</span>
+                    </label>
+                    <button
+                      type="button"
+                      className="pomo-test-alarm"
+                      onClick={() => invoke("play_pomodoro_alarm", { kind: "focus" }).catch(report)}
+                    >
+                      <Volume2 size={13} /> Test
+                    </button>
+                  </div>
+                  <small className="resume-time">
+                    <Clock3 size={13} />
+                    {!validPomodoro
+                      ? "Choose 1–120 min focus, 1–60 min breaks, and 1–12 sessions."
+                      : `${pomoSessions} × ${pomoFocus} min focus · ${pomoBreak} min breaks · Ends at ${clock(now + pomoTotalSeconds)}`}
+                  </small>
+                </div>
               ) : (
                 (dialog.type === "focus" || dialog.type === "break") && (
                   <>
+                    {dialog.type === "focus" && (
+                      <div className="pomo-mode" role="group" aria-label="Session mode">
+                        <button type="button" aria-pressed={true}>Single session</button>
+                        <button type="button" aria-pressed={false} onClick={() => openDialog("pomodoro")}>Pomodoro</button>
+                      </div>
+                    )}
                     {dialog.type === "break" && !dialog.fixedSite && (
                       <label className="break-scope">
                         Allow access to
@@ -897,6 +1190,7 @@ function App() {
                     : {
                         add: "Add website",
                         focus: "Start session",
+                        pomodoro: "Start Pomodoro",
                         uninstall: "Uninstall",
                         finish: state.needsUpdate
                           ? "Update blocker"
@@ -932,4 +1226,4 @@ function App() {
     </Theme>
   );
 }
-createRoot(document.getElementById("root")).render(<App />);
+createRoot(document.getElementById("root")).render(window.nomoreWebsiteOverlay ? <WebsiteOverlay /> : <App />);

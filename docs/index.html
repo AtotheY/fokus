@@ -1,0 +1,358 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Nomore for Mac — Control your actions and usage</title>
+  <link rel="icon" href="nomore.png" />
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #131619;
+      --surface: #1b2025;
+      --surface-2: #22282f;
+      --border: #2e363f;
+      --text: #eef2f0;
+      --muted: #9aa7a1;
+      --accent: #a6c9b4;
+      --accent-ink: #111815;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+      background:
+        radial-gradient(ellipse 80% 45% at 50% 0%, #24332c66, transparent 70%),
+        var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+    }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 10;
+      backdrop-filter: blur(16px);
+      background: #131619cc;
+      border-bottom: 1px solid var(--border);
+    }
+    .nav {
+      max-width: 960px;
+      margin: 0 auto;
+      padding: 14px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 16px;
+      color: var(--text);
+    }
+    .brand img {
+      width: 28px;
+      height: 28px;
+      border-radius: 7px;
+    }
+    .menu {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 18px;
+      font-size: 14px;
+    }
+    .menu a {
+      color: var(--muted);
+      font-weight: 500;
+    }
+    .menu a:hover {
+      color: var(--text);
+      text-decoration: none;
+    }
+    .menu .cta {
+      padding: 7px 14px;
+      border-radius: 99px;
+      background: var(--accent);
+      color: var(--accent-ink);
+      font-weight: 600;
+    }
+    .menu .cta:hover { opacity: 0.9; color: var(--accent-ink); }
+    main {
+      max-width: 960px;
+      margin: 0 auto;
+      padding: 56px 24px 80px;
+    }
+    .hero {
+      text-align: center;
+      padding: 20px 0 48px;
+    }
+    .hero img {
+      width: 88px;
+      height: 88px;
+      border-radius: 22px;
+      margin-bottom: 18px;
+    }
+    h1 {
+      margin: 0 0 12px;
+      font-size: clamp(2.1rem, 5vw, 3.3rem);
+      letter-spacing: -0.04em;
+      line-height: 1.08;
+    }
+    .lead {
+      max-width: 600px;
+      margin: 0 auto 28px;
+      color: var(--muted);
+      font-size: 17px;
+    }
+    .hero-actions {
+      display: flex;
+      justify-content: center;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 11px 20px;
+      border-radius: 10px;
+      font-size: 14px;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+    }
+    .btn.primary {
+      background: var(--accent);
+      color: var(--accent-ink);
+      border-color: transparent;
+    }
+    .btn:hover { text-decoration: none; filter: brightness(1.06); }
+    section {
+      margin-top: 56px;
+      scroll-margin-top: 80px;
+    }
+    h2 {
+      font-size: 24px;
+      letter-spacing: -0.025em;
+      margin: 0 0 16px;
+    }
+    h3 {
+      font-size: 16px;
+      margin: 0 0 8px;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 16px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 20px;
+    }
+    .card p, .card li { color: var(--muted); font-size: 14px; }
+    .card ol, .card ul { margin: 8px 0 0; padding-left: 20px; }
+    .card li { margin-bottom: 6px; }
+    pre {
+      margin: 12px 0 0;
+      padding: 14px 16px;
+      border-radius: 10px;
+      background: #0e1114;
+      border: 1px solid var(--border);
+      overflow-x: auto;
+      font-size: 13px;
+      color: #d7e5dd;
+    }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.92em;
+    }
+    .release-list {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .release-item {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px 20px;
+    }
+    .release-meta {
+      color: var(--muted);
+      font-size: 13px;
+    }
+    .release-assets {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .credit {
+      margin-top: 56px;
+      padding: 20px 22px;
+      border-radius: 14px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      font-size: 14px;
+    }
+    footer {
+      max-width: 960px;
+      margin: 0 auto;
+      padding: 24px;
+      border-top: 1px solid var(--border);
+      color: var(--muted);
+      font-size: 13px;
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <nav class="nav" aria-label="Main navigation">
+      <a class="brand" href="#">
+        <img src="nomore.png" alt="" />
+        <span>Nomore</span>
+      </a>
+      <div class="menu">
+        <a href="#installation">Installation Guide</a>
+        <a href="#releases">Releases</a>
+        <a href="#features">Features</a>
+        <a href="https://github.com/Rezayov/Nomore">GitHub</a>
+        <a class="cta" href="https://github.com/Rezayov/Nomore/releases/latest">Download</a>
+      </div>
+    </nav>
+  </header>
+
+  <main>
+    <section class="hero">
+      <img src="nomore.png" alt="Nomore logo" />
+      <h1>Control your actions and usage</h1>
+      <p class="lead">
+        Nomore is an open-source macOS focus app for deliberate access to distracting apps and websites — with Pomodoro alarms, puzzle unlocks, and one-click Quit / Close Tab controls.
+      </p>
+      <div class="hero-actions">
+        <a class="btn primary" href="#releases">View Releases</a>
+        <a class="btn" href="#installation">Installation Guide</a>
+        <a class="btn" href="https://github.com/Rezayov/Nomore">Source on GitHub</a>
+      </div>
+    </section>
+
+    <section id="releases">
+      <h2>Releases</h2>
+      <div id="release-list" class="release-list">
+        <div class="release-item">
+          <div>
+            <strong>Latest macOS Release</strong>
+            <div class="release-meta">Apple Silicon (macOS 12+) · Nomore.pkg &amp; Nomore-arm64.zip</div>
+          </div>
+          <div class="release-assets">
+            <a class="btn primary" href="https://github.com/Rezayov/Nomore/releases/latest">Latest Release</a>
+            <a class="btn" href="https://github.com/Rezayov/Nomore/releases">All Releases</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="installation">
+      <h2>Installation Guide</h2>
+      <div class="grid">
+        <div class="card">
+          <h3>Option 1: Install from Releases</h3>
+          <ol>
+            <li>Open <a href="https://github.com/Rezayov/Nomore/releases">GitHub Releases</a> and download <code>Nomore.pkg</code> or <code>Nomore-arm64.zip</code>.</li>
+            <li>For <code>Nomore.pkg</code>: right-click → <strong>Open</strong> (or allow in <strong>System Settings → Privacy &amp; Security</strong>) and run the installer to place <code>Nomore.app</code> in <code>/Applications</code>.</li>
+            <li>For <code>Nomore-arm64.zip</code>: unzip and drag <code>Nomore.app</code> into <code>/Applications</code>, then right-click → <strong>Open</strong> on first launch.</li>
+            <li>Open <strong>Settings → Blocker</strong> inside Nomore to enable the system helper and allow <strong>Accessibility</strong> for browser overlays and tab closing.</li>
+          </ol>
+        </div>
+        <div class="card">
+          <h3>Option 2: Build from Source</h3>
+          <p>Requires Apple Command Line Tools, stable Rust, Node.js 22.12+, and npm.</p>
+          <pre><code>git clone https://github.com/Rezayov/Nomore.git
+cd Nomore
+npm ci
+npm run build
+npm test
+open dist/Nomore.app</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <section id="features">
+      <h2>Features</h2>
+      <div class="grid">
+        <div class="card">
+          <h3>Pomodoro Sessions &amp; Alarms</h3>
+          <p>Run alternating focus sessions and breaks between each session with live countdowns and macOS sound + banner alarms at every start and break.</p>
+        </div>
+        <div class="card">
+          <h3>Quit App &amp; Close Tab</h3>
+          <p>When you open a blocked Mac app or website, quit the app or close the blocked browser tab in one click — or solve your puzzle sequence for timed access.</p>
+        </div>
+        <div class="card">
+          <h3>Math &amp; Sudoku Unlocks</h3>
+          <p>Combine adaptive math questions with 4×4, 6×6, and 9×9 Sudoku boards, plus weekly Working Hours and tamper-resistant Strict mode.</p>
+        </div>
+      </div>
+    </section>
+
+    <div class="credit">
+      <strong>Inspiration:</strong> The whole idea behind Nomore came from <a href="https://github.com/curbox-app/curbox-android">Curbox</a> — specifically how they saw the problem as <strong>controlling your actions and usage</strong> rather than just blocking them. Nomore is an independent macOS fork of <a href="https://github.com/AtotheY/fokus">Fokus</a> licensed under GPL-3.0-or-later.
+    </div>
+  </main>
+
+  <footer>
+    <span>Nomore for Mac · GPL-3.0-or-later</span>
+    <span>
+      <a href="https://github.com/Rezayov/Nomore/releases">Releases</a> ·
+      <a href="https://github.com/Rezayov/Nomore">Repository</a>
+    </span>
+  </footer>
+
+  <script>
+    fetch("https://api.github.com/repos/Rezayov/Nomore/releases?per_page=5")
+      .then((res) => (res.ok ? res.json() : Promise.reject()))
+      .then((releases) => {
+        if (!Array.isArray(releases) || !releases.length) return;
+        const container = document.getElementById("release-list");
+        container.innerHTML = "";
+        for (const rel of releases) {
+          const item = document.createElement("div");
+          item.className = "release-item";
+          const date = rel.published_at ? new Date(rel.published_at).toLocaleDateString() : "";
+          const assets = (rel.assets || [])
+            .map((a) => `<a class="btn" href="${a.browser_download_url}">${a.name}</a>`)
+            .join("");
+          item.innerHTML = `
+            <div>
+              <strong><a href="${rel.html_url}">${rel.name || rel.tag_name}</a></strong>
+              <div class="release-meta">${rel.tag_name}${date ? " · " + date : ""}</div>
+            </div>
+            <div class="release-assets">
+              ${assets || `<a class="btn" href="${rel.html_url}">View release</a>`}
+            </div>
+          `;
+          container.appendChild(item);
+        }
+      })
+      .catch(() => {});
+  </script>
+</body>
+</html>

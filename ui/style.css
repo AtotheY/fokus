@@ -485,6 +485,11 @@ h2 {
   gap: 8px;
   flex-shrink: 0;
 }
+.website-check-actions {
+  display: grid;
+  justify-items: end;
+  gap: 8px;
+}
 input[type="time"] {
   font-size: 14px;
   color: var(--text);
@@ -612,6 +617,119 @@ output {
   color: var(--red-11, #ee8996);
   font-size: 13px;
   overflow-wrap: anywhere;
+}
+.pomo-clock {
+  font-variant-numeric: tabular-nums;
+}
+.pomo-steps {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 12px;
+}
+.pomo-dot {
+  width: 22px;
+  height: 5px;
+  border-radius: 99px;
+  background: #ffffff2e;
+}
+.pomo-dot.done {
+  background: #ffffff99;
+}
+.pomo-dot.active {
+  background: #f1eaf5;
+  box-shadow: 0 0 8px #f1eaf580;
+}
+.pomo-mode {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin-top: 14px;
+  padding: 3px;
+  background: var(--surface);
+  border: 1px solid var(--outline);
+  border-radius: 8px;
+}
+.pomo-mode button {
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--subtext);
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+}
+.pomo-mode button[aria-pressed="true"] {
+  background: var(--base);
+  color: var(--text);
+  box-shadow: 0 1px 2px #00000020;
+}
+.pomo-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.pomo-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--subtext);
+}
+.pomo-presets {
+  display: flex;
+  gap: 6px;
+}
+.pomo-presets button {
+  flex: 1;
+  padding: 7px 4px;
+  background: var(--surface);
+  border: 1px solid var(--outline);
+  border-radius: 6px;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+}
+.pomo-presets button[aria-pressed="true"] {
+  border-color: var(--accent);
+}
+.pomo-presets input {
+  width: 56px;
+  padding: 6px 8px;
+  border: 1px solid var(--outline);
+  border-radius: 6px;
+  background: var(--base);
+  color: var(--text);
+  font-size: 12px;
+  text-align: center;
+}
+.pomo-alarm-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 4px;
+}
+.pomo-alarm-row label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text);
+}
+.pomo-test-alarm {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border: 1px solid var(--outline);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  cursor: pointer;
 }
 .toast {
   position: fixed;
