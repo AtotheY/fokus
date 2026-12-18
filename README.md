@@ -30,6 +30,12 @@
 
 > **Inspiration:** The whole idea behind Nomore came from [Curbox](https://github.com/curbox-app/curbox-android). We loved how they framed the problem as **controlling your actions and usage** rather than just bluntly blocking them — adding deliberate friction and intentionality is far more effective than a hard wall alone. Nomore is an independent macOS fork of [Fokus](https://github.com/AtotheY/fokus) inspired by that philosophy. See the [implementation and validation plan](PLAN.md) and [notices](NOTICE.md).
 
+## What's new in 0.6.0
+
+- **Statistics** shows your most-visited apps, an hourly time map, and 7- and 28-day usage. Compare minutes per active hour with and without app protection. Start a timed **Complete ban** for a configured app from the same screen.
+- **Blockers** lets you save Reducer and Complete ban profiles. Assign them to groups and reusable **Focus times**, or pick one when you start a session. **Daily limits** can meter foreground use or a granted access allowance.
+- **Research reports** let you preview and export selected aggregate statistics. App usage reports exclude app identities and hourly history.
+
 ## Releases
 
 Download the latest packaged builds from the [**GitHub Releases**](https://github.com/Rezayov/Nomore/releases) page:
@@ -57,34 +63,49 @@ Download the latest packaged builds from the [**GitHub Releases**](https://githu
 
 ### Option 2: Build from Source
 
-Requires macOS (Apple Silicon), Apple Command Line Tools, a recent stable Rust toolchain, Node.js 22.12+, and npm. Run builds and tests as your normal user account:
+Requires macOS (Apple Silicon), Apple Command Line Tools, a recent stable Rust toolchain, Node.js 22.12+, and npm. The packaged browser test also uses Google Chrome. Run builds and tests as your normal user account:
 
 ```sh
 git clone https://github.com/Rezayov/Nomore.git
 cd Nomore
 npm ci
-npm run build
+npm run build:ui
 npm test
+npm run build
+npm run test:packaged
 open dist/Nomore.app
 ```
 
-This builds `dist/Nomore.app`, `dist/Nomore-arm64.zip`, and `dist/Nomore.pkg` locally.
+The build produces `dist/Nomore.app`, `dist/Nomore-arm64.zip`, and `dist/Nomore.pkg`.
+
+### Verify release downloads
+
+The GitHub release workflow checks npm and Cargo dependencies and scans for secrets before building. It tests the Apple Silicon package and publishes SHA-256 checksums alongside the ZIP and installer. To check a download, save `SHA256SUMS.txt` in the same folder and run:
+
+```sh
+shasum -a 256 -c SHA256SUMS.txt
+```
+
+The checksum file lists both packages. A download matches when its line says `OK`.
 
 ## Features
 
-- **Deliberate timed access**: Solve configurable math and Sudoku (4×4, 6×6, 9×9) challenges to unlock a distracting site or app for a chosen duration.
-- **Pomodoro sessions with alarms**: Run alternating focus sessions and breaks between each session, with customizable durations, session counts, live countdowns, and macOS sound + banner alarms at every session start, break, and completion.
-- **One-click Quit & Close Tab**: Quit a blocked Mac app directly from the focus screen, or close a blocked browser tab directly from the website overlay.
+- **Timed puzzle unlocks & mandatory foreground wait**: Solve configurable math and Sudoku (4×4, 6×6, 9×9) steps—each with a minimum foreground time and solve deadline—followed by an uninterrupted 10–15 second foreground wait and a fresh **Start break** confirmation within 60 seconds.
+- **Statistics dashboard**: See which configured apps you visit most, when you use them, and how much time you spend in them per active hour with and without app protection. Nomore samples only while running, including outside sessions. Start a timed **Complete ban** for a configured app directly from Statistics. Opt-in research reports include usage totals without app identities or hourly detail.
+- **Optional, per-metric local statistics & attempt warnings**: Statistics start **off** on new installs (**Keep no statistics**). Under **Settings → Privacy**, choose **Choose what to track** to enable any subset of 15 metrics (foreground app usage, unlock attempts, grants, access granted seconds, cancellations, failures, expirations, interruptions, quick returns, early session ends, disabled limits, puzzle outcomes, solve times, difficulty breakdowns, and optional feedback reasons), pause collection anytime, delete selected history or all data, export personal CSV/JSON, or prepare and preview an allowlisted developer report locally.
+- **Short breaks & automatic return**: Scopes access to one target by default with 2, 5, and 10 minute presets (5 selected), live menu-bar countdown, **Block now**, a quiet 30-second warning, and draft-preserving return at expiry.
+- **Pomodoro sessions & planned social windows**: Run alternating focus sessions and rests with distractions blocked during rests by default for new installs (configurable pre-session), plus group-scoped planned social windows that never weaken Strict mode.
+- **One-click Quit & Close Tab**: Put **Close tab** and **Back to work** first, keeping **Request access** secondary.
 - **Browser overlays**: Covers blocked sites even when a browser VPN or proxy is active.
-- **Working hours & Strict mode**: Automatic weekly schedules plus tamper-resistant strict sessions with background recovery.
+- **Working hours & Strict mode**: Explicit opt-in for recurring schedules and tamper-resistant strict sessions with background recovery.
 
 ## Set up your first session
 
-1. Review **Groups** and **Working hours** before enabling blocking. The social group and weekday 09:00–17:00 schedule start enabled. Add individual Mac apps by name and websites by domain. For a first trial, disable the schedule and choose a short manual session or Pomodoro.
-2. Open **Settings → Blocker**. Choose an unlock sequence and save it. The default is three math questions starting at level seven. Enable blocking and approve the macOS administrator prompt. This installs a system service and can change name resolution for **every account on this Mac**. Use only on a Mac you administer.
-3. For website overlays and **Close tab**, choose **Settings → Blocker → Open Accessibility**, then add and allow Nomore in **System Settings → Privacy & Security → Accessibility**. Use **Check website blocking** to verify the running copy, active rules, and visible overlays. If macOS shows an enabled entry for an older local build, remove that entry and add the current app at the path the checker reports.
-4. Start a single session or a **Pomodoro** session. Activating a blocked Mac app hides it and opens a focus page where you can **Quit** the app, return to Nomore, or **Request timed access**. In a supported browser the overlay covers the blocked page with options to **Close tab** or **Request timed access**.
-5. Close the window to continue in the menu bar. In standard mode, quitting Nomore stops app protection, browser overlays, and Pomodoro alarms. The helper keeps enforcing hosts rules independently. Reopen Nomore after login to restore monitoring.
+1. On first run, Nomore walks you through picking 2–3 distractions (fresh installs start with an empty site list so only the selected sites are blocked), previewing the timed unlock flow (without creating statistics or grants), choosing local statistics preferences (off by default), reviewing permissions, and starting a 25-minute manual session. Existing installs keep their saved rules, sequences, and schedules unchanged.
+2. Open **Blockers** to customize a Reducer profile and preview step minimums, deadlines, and the mandatory final wait. New installs start with one medium 4×4 Sudoku (12s minimum + 15s mandatory foreground wait). Approve the macOS administrator prompt once to install the local helper (which updates `/private/etc/hosts` system-wide).
+3. For website overlays and **Close tab**, choose **Settings → Blocker → Open Accessibility**, then add and allow Nomore in **System Settings → Privacy & Security → Accessibility**. Use **Check website blocking** to verify the running copy, active rules, and visible overlays.
+4. Start a manual session or **Pomodoro** and choose a blocker profile and groups. For recurring protection, open **Focus times** and assign a profile to each group. Distractions stay blocked during Pomodoro rests by default, with a choice before each run.
+5. Close the window to continue in the menu bar. During an active timed break, the menu bar shows a live countdown, **Block now**, and a quiet 30-second warning before automatically re-covering tabs or hiding apps without discarding drafts.
 
 ### Strict mode
 
@@ -94,7 +115,7 @@ During a manual or scheduled strict session, Nomore refuses Quit from its menus 
 
 ## Design your unlock sequence
 
-In **Settings → Blocker**, add, remove, replace or reorder 1–10 steps, then select **Save sequence**. The sequence applies to every break. You can use only math, only Sudoku (4×4, 6×6, or 9×9), or any mix. The timer only starts after all steps are solved.
+In **Blockers**, create or edit a **Reducer** profile. Set its challenge steps and wait, then save it and assign it to a session or focus time. Reducers support waits, math, and Sudoku in several sizes. A **Complete ban** keeps its apps and sites blocked for the duration without temporary unlocks.
 
 ![Unlock settings with three math steps and two mini Sudoku steps](docs/lock-settings.png)
 
@@ -102,14 +123,15 @@ In **Settings → Blocker**, add, remove, replace or reorder 1–10 steps, then 
 - **Sudoku** supports 4×4 mini boards, 6×6 medium boards, and 9×9 classic boards. Type into empty cells and use Tab or click to revisit an entry. Each board has exactly one solution.
 - **Progress** is shared across the sequence. A wrong submission replaces the current puzzle and starts a 15-second wait. Completed steps stay solved. Cancelling and requesting again starts over.
 
-![Fourth step of a five-step unlock](docs/mini.png)
+![Step 1 of a timed Mini Sudoku unlock](docs/mini.png)
 
 ### Challenge and protection rules
 
-- Addition, multiplication, subtraction and squares use whole-number answers. Correct responses raise the level. A miss lowers it, rotates the question and starts a 15-second wait. Correct progress is retained. Reopening a challenge keeps the penalty and restarts the question count.
-- One active challenge lasts up to ten minutes (plus extra time for larger Sudoku grids). The helper holds the answer, original target and duration. It rejects stale answers and caps breaks at the session end. Time is elapsed wall time, including time away or asleep.
-- During standard focus, ending early, shortening a manual session, editing the schedule, disabling or removing protected items, removing or rearranging saved steps, or lowering puzzle difficulty require a 30-minute wait. Repeat the same change during the following ten minutes. No change happens automatically. A different protected request replaces the pending one. Other saved edits can clear it. Strict sessions lock those changes until the session ends.
-- Active breaks and settings persist. Incomplete challenges, penalties and delayed edit requests are in memory. Restarting the helper clears them. There is no password collection or hidden reinstall mechanism.
+- **Minimum and deadline per step**: Every math level (1–10) and Sudoku tier (4×4, 6×6, 9×9 × Light/Standard/Hard) has both a foreground minimum and a solve deadline. Early correct answers lock input until the foreground minimum completes; solutions are never revealed.
+- **Retries and penalties**: A wrong answer or step timeout replaces only the current step, keeps completed steps and the current math level unchanged, and applies a 15-second retry penalty (preserved across reopening). Two failures or timeouts on one step end the request immediately.
+- **Mandatory foreground wait & confirmation**: After the final puzzle, Nomore requires an uninterrupted foreground wait (15s when puzzle minimums sum under 15s, 12s for 15–44s, 10s for 45s+), temporarily floating the challenge on the current Space only. Switching apps, Spaces, covering the window, locking, or sleeping resets the wait to its full duration. After the wait, you must perform a fresh **Start break** confirmation within 60 seconds while Nomore remains frontmost; the break clock starts only after confirmation and is capped at the session boundary.
+- **Protected edits**: During standard focus, ending early, shortening a manual session, editing working hours or planned social windows, disabling or removing protected items, or weakening saved unlock steps require a 30-minute confirmation wait. Strict sessions lock those changes until the session ends, and planned social windows never weaken Strict mode.
+- **Local-only privacy**: Rules live in `/Library/Application Support/Nomore/rules.json` and optional 28-day local statistics live in `/Library/Application Support/Nomore/stats.json` (schema v2). New installs start with statistics off (**Keep no statistics**); upgraded v1 collectors are paused until they choose which metrics to keep. Inactive metrics never store skipped values, identifiers, or supporting timestamps. Manage per-metric toggles, master pause, selective or full deletion, personal CSV/JSON exports, and manually shared **Prepare a report for the developer** previews under **Settings → Privacy**. No external analytics, A/B testing, or automatic uploads exist.
 
 ## How it works
 
@@ -125,9 +147,16 @@ The helper listens on an owner-only Unix socket at `/var/run/io.github.rezayov.n
 
 Hosts rules cover configured domains, `www` variants and selected aliases. An HTTP or SOCKS proxy can resolve destinations separately from macOS. With Accessibility enabled, Nomore detects blocked domains and their subdomains in visible browser tabs and covers the page independently of the connection. You can leave Xray, v2rayN or a browser VPN enabled. The overlay controls interaction with the visible page and lets you close the blocked tab directly. [Abstand’s browser overlay design](https://github.com/builder-group/abstand/blob/develop/docs/decisions/window-overlays.md)
 
+### Use app statistics
+
+1. Open **Statistics** and choose **Track app usage**. You can also enable **Foreground app usage** under **Settings → Privacy**.
+2. Add the apps you want to measure to **Groups** or give them an enabled **Daily limit**. Nomore estimates active foreground time while it runs, including outside sessions. It skips idle, locked, and sleeping time.
+3. Switch between the last 7 and 28 days. The time map counts visits by weekday and hour. The comparison shows minutes per active hour with app protection in purple and without it in teal. Both conditions need observed time before a difference appears.
+4. Use **Prepare a research report** to choose and preview aggregates before sharing a file. **Settings → Privacy** lets you pause recording or delete selected history.
+
 ### Privacy and energy
 
-Rules live in `/Library/Application Support/Nomore/rules.json`. The app caches rules and preferences under the user account, including `~/Library/Application Support/io.github.rezayov.nomore/`. Webview preferences use local storage. Challenge answers and observed browser addresses are never logged. Overlay matching uses hostnames, and Nomore discards paths and query strings in memory. No account, telemetry, automatic update requests or remote favicon downloads are required. Explicit DNS checks and links can use the network.
+Rules live in `/Library/Application Support/Nomore/rules.json`. The app caches rules and preferences under the user account, including `~/Library/Application Support/io.github.rezayov.nomore/`. Webview preferences use local storage. Challenge answers and observed browser addresses are never logged. Overlay matching uses hostnames, and Nomore discards paths and query strings in memory. No account, telemetry, automatic update requests or remote favicon downloads are required. Explicit DNS checks and links can use the network. Optional debug logs are stored separately and stay on this Mac until you share them.
 
 ## Removal and recovery
 

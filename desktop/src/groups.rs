@@ -88,7 +88,7 @@ pub fn starter_groups(legacy_sites: Option<&[String]>) -> Vec<Group> {
     groups
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(tag = "op", rename_all = "camelCase")]
 pub enum GroupEdit {
     Create { name: String },
@@ -142,6 +142,23 @@ impl Rules {
             }
         }
         updates
+    }
+
+    pub fn group_schedule_references(&self, group_id: u32) -> Vec<(String, String)> {
+        self.focus_times
+            .iter()
+            .filter(|ft| ft.assignments.iter().any(|a| a.group_id == group_id))
+            .map(|ft| (ft.id.clone(), ft.name.clone()))
+            .collect()
+    }
+
+    pub fn group_targets(&self, group_id: u32) -> Vec<String> {
+        let Some(g) = self.groups.iter().find(|g| g.id == group_id) else {
+            return vec![];
+        };
+        let mut out = g.sites.clone();
+        out.extend(g.apps.iter().map(|a| format!("app:{}", a.id)));
+        out
     }
 
     pub fn enabled_items(&self, now: i64, apps: bool) -> Vec<String> {
@@ -308,7 +325,7 @@ impl Rules {
             return Err("Your groups are full.".into());
         }
         self.sites = self.enabled_items(at.timestamp(), false);
-        if serde_json::to_vec(self).map_err(|e| e.to_string())?.len() > 110000 {
+        if serde_json::to_vec(self).map_err(|e| e.to_string())?.len() > 240000 {
             return Err("Your groups are full.".into());
         }
         Ok(())

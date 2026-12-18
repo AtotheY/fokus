@@ -110,22 +110,3 @@ export function WebsiteCheck({ site, expected, ready }) {
     </div>
   );
 }
-
-export function useBreakPause(open, enabled) {
-  const [remaining, setRemaining] = useState(0);
-  useEffect(() => {
-    if (!open || !enabled) {
-      setRemaining(0);
-      return;
-    }
-    const end = Date.now() + 5000;
-    setRemaining(5);
-    const timer = setInterval(() => {
-      const left = Math.max(0, Math.ceil((end - Date.now()) / 1000));
-      setRemaining(left);
-      if (!left) clearInterval(timer);
-    }, 150);
-    return () => clearInterval(timer);
-  }, [open, enabled]);
-  return open && enabled ? remaining : 0;
-}

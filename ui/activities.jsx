@@ -461,6 +461,7 @@ export function Activities({ report }) {
           {[CHESS, WORDS, MINES].map((name) => (
             <button
               key={name}
+              data-guide-target="activity"
               disabled={loading}
               ref={(el) => {
                 launchers.current[name] = el;
@@ -489,6 +490,7 @@ export function Activities({ report }) {
       <div className={chess ? "puzzle-column chess-column" : "puzzle-column"}>
         <button
           className="puzzle-back"
+          data-guide-target="activity"
           disabled={loading}
           onClick={back}
           aria-label="Back to activities"

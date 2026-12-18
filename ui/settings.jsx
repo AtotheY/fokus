@@ -1,4 +1,4 @@
-import { LockSettings } from "./lock-settings";
+import { StatisticsView } from "./statistics";
 import React, { useEffect, useState } from "react";
 import { Check, FolderOpen, ArrowLeft } from "lucide-react";
 import { Button, SegmentedControl, Switch, Select } from "@radix-ui/themes";
@@ -17,8 +17,6 @@ const initial = {
   outlines: true,
   fades: false,
   adaptive: true,
-  breakPause: false,
-
 };
 const palettes = {
   dark: {
@@ -192,6 +190,11 @@ const cap = (s) => s[0].toUpperCase() + s.slice(1);
 export function Settings({
   rules, act,
   appearance: a,
+  policy,
+  profilePreviews,
+  pendingEdits,
+  stats,
+  initialTab,
 
   back,
   ready,
@@ -200,12 +203,19 @@ export function Settings({
   strict,
   strictRecovery,
   browserAccess,
+  onRefresh,
+  onOpenBlockers,
+  onOpenStatistics,
   blockingSites,
   configure,
   busy,
+  reopenOnboarding,
   report,
 }) {
-  const [tab, setTab] = useState("App icon");
+  const [tab, setTab] = useState(initialTab || "App icon");
+  useEffect(() => {
+    if (initialTab) setTab(initialTab);
+  }, [initialTab]);
   const { prefs: p, save } = a;
   return (
     <>
@@ -218,7 +228,7 @@ export function Settings({
       </div>
       <div className="setting-tabs" aria-label="Settings sections">
         {["App icon", "Colours", "Window", "Blocker", "Privacy", "About"].map((t) => (
-          <button key={t} aria-pressed={tab === t} onClick={() => setTab(t)}>
+          <button key={t} data-guide-target={t === "Privacy" ? "privacy" : undefined} aria-pressed={tab === t} onClick={() => setTab(t)}>
             {t}
           </button>
         ))}
@@ -342,17 +352,52 @@ export function Settings({
       ) : tab === "About" ? (
         <section>
           <h2>Nomore for Mac</h2>
-          <div className="panel"><Row label="Independent GPL fork of Fokus" hint="Version 0.5.0 · Manual updates only" /></div>
+          <div className="panel">
+            <Row label="Independent GPL fork of Fokus" hint="Version 0.6.0 · Manual updates only" />
+            {reopenOnboarding && (
+              <Row label="Getting started guide" hint="Preview the timed unlock flow and review permissions without creating statistics.">
+                <Button variant="soft" onClick={reopenOnboarding}>Open guide</Button>
+              </Row>
+            )}
+          </div>
         </section>
       ) : tab === "Privacy" ? (
-        <section><h2>On this Mac</h2><div className="panel">
-          <Row label="Local rules and challenges" hint="No analytics or automatic update checks. Website checks and links you open can use the network."/>
-        </div></section>
+        <section>
+          <h2>On this Mac</h2>
+          <div className="panel">
+            <Row
+              label="Local rules and challenges"
+              hint="No analytics, external uploads, or automatic update checks. Website checks and links you open can use the network. No gaze tracking, camera, screenshots, keystrokes, or browsing history are stored."
+            />
+          </div>
+          <div className="section-head" style={{ margin: "22px 0 12px" }}>
+            <h2 style={{ margin: 0 }}>Statistics</h2>
+            <Button size="1" variant="soft" onClick={onOpenStatistics}>Open Statistics</Button>
+          </div>
+          <StatisticsView
+            stats={stats}
+            act={act}
+            ready={ready}
+            busy={busy}
+            report={report}
+          />
+          <h2 style={{ marginTop: 22 }}>Debugging</h2>
+          <DebugLogSettings report={report} />
+        </section>
       ) : (
         <section>
           <h2>App and website blocker</h2>
           <div className="panel">
-            {!needsUpdate && <LockSettings rules={rules} act={act} busy={busy} />}
+            {!needsUpdate && (
+              <Row
+                label="Blocker profiles"
+                hint="Create and edit reusable Reducer and Complete ban profiles used by sessions and focus times."
+              >
+                <Button variant="soft" onClick={onOpenBlockers}>
+                  Open Blockers
+                </Button>
+              </Row>
+            )}
             {needsUpdate && (
               <Row
                 label="Blocker update available"
@@ -394,16 +439,22 @@ export function Settings({
                 <Button variant="soft" disabled={busy || !ready} onClick={() => act({ type: "strict", enabled: true }, "Background recovery enabled.")}>Enable recovery</Button>
               </Row>
             )}
-            <WebsiteOverlayCheck browserAccess={browserAccess} report={report} />
+            <WebsiteOverlayCheck
+              browserAccess={browserAccess}
+              onRefresh={onRefresh}
+              report={report}
+            />
             <Row
-              label="Pause before a break"
-              hint="Wait five seconds before opening blocked sites."
+              label="Mandatory foreground wait"
+              hint={
+                policy
+                  ? `Every unlock completes your puzzle sequence (${policy.puzzleMinimumSecs}s minimum) followed by a ${policy.finalWaitSecs}-second uninterrupted foreground wait and a fresh confirmation within ${policy.confirmationWindowSecs} seconds.`
+                  : "Every unlock completes your puzzle sequence followed by a 10–15 second uninterrupted foreground wait and a fresh confirmation."
+              }
             >
-              <Switch
-                aria-label="Pause before a break"
-                checked={p.breakPause}
-                onCheckedChange={(v) => save({ breakPause: v })}
-              />
+              <span className="timing-readonly">
+                {policy ? `${policy.finalWaitSecs}s wait` : "10–15s wait"}
+              </span>
             </Row>
             <Row
               label={
@@ -435,23 +486,45 @@ export function Settings({
   );
 }
 
-function WebsiteOverlayCheck({ browserAccess, report }) {
+function WebsiteOverlayCheck({ browserAccess, onRefresh, report }) {
   const [result, setResult] = useState(null);
   const [checking, setChecking] = useState(false);
-  const allowed = result?.accessibilityAllowed ?? browserAccess;
+  const [resetting, setResetting] = useState(false);
+  // Drop any cached check result whenever live browserAccess changes so a stale
+  // `false` never hides newly granted Accessibility approval.
+  useEffect(() => {
+    setResult((prev) =>
+      prev && prev.accessibilityAllowed !== browserAccess ? null : prev,
+    );
+  }, [browserAccess]);
+  const allowed = Boolean(result ? result.accessibilityAllowed : browserAccess);
   async function check() {
     setChecking(true);
     try {
-      setResult(await invoke("check_website_overlays"));
+      const next = await invoke("check_website_overlays");
+      setResult(next);
+      onRefresh?.();
     } catch (error) {
       report(error);
     } finally {
       setChecking(false);
     }
   }
+  async function resetAccess() {
+    setResetting(true);
+    try {
+      await invoke("reset_browser_access");
+      setResult(null);
+      onRefresh?.();
+    } catch (error) {
+      report(error);
+    } finally {
+      setResetting(false);
+    }
+  }
   let detail;
   if (result) {
-    if (!allowed) detail = "This copy needs Accessibility approval. If Nomore is already enabled in System Settings, remove that entry and add the app at the path below.";
+    if (!allowed) detail = "This copy needs Accessibility approval. If Nomore is already enabled in System Settings after reinstalling, click Reset & request access (or remove the old entry and re-add the app at the path below).";
     else if (!result.helperConnected) detail = "Accessibility is allowed. Connect the Nomore blocker to apply your website rules.";
     else if (!result.sessionActive) detail = "Accessibility and the blocker are ready. Start a focus session to verify an overlay.";
     else if (!result.blockedSites) detail = "Focus is active with no websites to block. Check which groups are enabled and whether a break is active.";
@@ -463,12 +536,21 @@ function WebsiteOverlayCheck({ browserAccess, report }) {
   }
   return (
     <>
-      <Row label="Website overlays" hint={allowed ? "Accessibility is allowed for this copy." : "macOS Accessibility access is needed to read browser tabs."}>
+      <Row label="Website overlays" hint={allowed ? "Accessibility is allowed for this copy." : "macOS Accessibility access is needed to read browser tabs. After reinstalling, reset the old entry if access stays blocked."}>
         <div className="website-check-actions">
-          <Button variant="soft" disabled={checking} onClick={check}>
+          <Button variant="soft" disabled={checking || resetting} onClick={check}>
             {checking ? "Checking…" : "Check website blocking"}
           </Button>
-          {!allowed && <Button variant="soft" onClick={() => invoke("open_browser_access_settings").catch(report)}>Open Accessibility</Button>}
+          {!allowed && (
+            <>
+              <Button variant="soft" disabled={resetting} onClick={() => invoke("open_browser_access_settings").catch(report)}>
+                Open Accessibility
+              </Button>
+              <Button variant="outline" color="gray" disabled={resetting} onClick={resetAccess}>
+                {resetting ? "Resetting…" : "Reset & request access"}
+              </Button>
+            </>
+          )}
         </div>
       </Row>
       {result && (
@@ -477,6 +559,110 @@ function WebsiteOverlayCheck({ browserAccess, report }) {
         </Row>
       )}
     </>
+  );
+}
+
+function formatBytes(bytes) {
+  if (!bytes || bytes <= 0) return "0 B";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function DebugLogSettings({ report }) {
+  const [status, setStatus] = useState({
+    enabled: false,
+    path: "",
+    sizeBytes: 0,
+    exists: false,
+  });
+  const [pending, setPending] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    if (!window.__TAURI__?.core?.invoke) return () => {};
+    invoke("debug_log_status")
+      .then((next) => {
+        if (alive && next) setStatus(next);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  async function toggle(enabled) {
+    setPending(true);
+    try {
+      const next = await invoke("set_debug_mode", { enabled });
+      if (next) setStatus(next);
+    } catch (error) {
+      report(error);
+    } finally {
+      setPending(false);
+    }
+  }
+
+  async function reveal() {
+    try {
+      await invoke("reveal_debug_log");
+    } catch (error) {
+      report(error);
+    }
+  }
+
+  async function clear() {
+    setPending(true);
+    try {
+      const next = await invoke("clear_debug_log");
+      if (next) setStatus(next);
+    } catch (error) {
+      report(error);
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <div className="panel">
+      <Row
+        label="Debug mode"
+        hint="Write local diagnostic logs for errors, helper version checks, and actions. Off by default and stored only on this Mac."
+      >
+        <Switch
+          aria-label="Debug mode"
+          checked={Boolean(status.enabled)}
+          disabled={pending}
+          onCheckedChange={toggle}
+        />
+      </Row>
+      {(status.enabled || status.exists) && (
+        <Row
+          label="Debug log"
+          hint={
+            status.path
+              ? `${status.exists ? formatBytes(status.sizeBytes) : "No entries yet"} · ${status.path}`
+              : status.exists
+                ? formatBytes(status.sizeBytes)
+                : "No entries yet"
+          }
+        >
+          <div className="website-check-actions">
+            <Button variant="soft" color="gray" disabled={pending} onClick={reveal}>
+              Show in Finder
+            </Button>
+            <Button
+              variant="soft"
+              color="gray"
+              disabled={pending || !status.exists}
+              onClick={clear}
+            >
+              Clear log
+            </Button>
+          </div>
+        </Row>
+      )}
+    </div>
   );
 }
 

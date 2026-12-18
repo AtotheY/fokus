@@ -24,13 +24,35 @@ use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder}
 
 const CHECK_INTERVAL: Duration = Duration::from_millis(300);
 
+#[derive(Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TargetMeta {
+    reason: Option<String>,
+    profile_name: Option<String>,
+    next_rule_change: Option<i64>,
+    continuous: bool,
+}
+
 struct Policy {
     sites: BTreeMap<String, String>,
-    end: i64,
+    meta: BTreeMap<String, TargetMeta>,
+    end: Option<i64>,
+    continuous: bool,
+    session_attempts: u64,
+    today_attempts: u64,
+    show_attempt_warnings: bool,
 }
 
 impl Policy {
-    fn new(sites: Vec<String>, end: i64) -> Self {
+    fn new(
+        sites: Vec<String>,
+        end: Option<i64>,
+        continuous: bool,
+        meta: BTreeMap<String, TargetMeta>,
+        session_attempts: u64,
+        today_attempts: u64,
+        show_attempt_warnings: bool,
+    ) -> Self {
         let mut names = BTreeMap::new();
         for site in sites {
             for name in hostnames(std::slice::from_ref(&site)) {
@@ -38,7 +60,15 @@ impl Policy {
             }
             names.insert(site.clone(), site);
         }
-        Self { sites: names, end }
+        Self {
+            sites: names,
+            meta,
+            end,
+            continuous,
+            session_attempts,
+            today_attempts,
+            show_attempt_warnings,
+        }
     }
 
     fn site(&self, host: &str) -> Option<&str> {
@@ -55,17 +85,68 @@ impl Policy {
 struct Monitor(mpsc::Sender<Option<Policy>>);
 
 fn active_sites(state: &Value) -> Vec<String> {
+    if let Some(arr) = state["blocked"].as_array() {
+        if !arr.is_empty() {
+            return arr
+                .iter()
+                .filter_map(Value::as_str)
+                .map(String::from)
+                .collect();
+        }
+    }
     serde_json::from_value::<Rules>(state["rules"].clone())
         .map(|rules| rules.blocked(Local::now()))
         .unwrap_or_default()
 }
 
+fn target_meta_map(state: &Value) -> BTreeMap<String, TargetMeta> {
+    let mut map = BTreeMap::new();
+    if let Some(targets) = state["resolvedTargets"].as_array() {
+        for t in targets {
+            if let Some(key) = t["target"].as_str() {
+                map.insert(
+                    key.to_owned(),
+                    TargetMeta {
+                        reason: t["reason"].as_str().map(String::from),
+                        profile_name: t["winningProfileName"].as_str().map(String::from),
+                        next_rule_change: t["nextRuleChange"].as_i64(),
+                        continuous: t["coverage"]["state"].as_str() == Some("activeContinuous"),
+                    },
+                );
+            }
+        }
+    }
+    map
+}
+
 pub fn update(app: &AppHandle, state: &Value) {
     if let Some(monitor) = app.try_state::<Monitor>() {
-        let policy = state["sessionEnd"].as_i64().and_then(|end| {
+        let continuous = state["continuous"] == true;
+        let end = state["sessionEnd"].as_i64();
+        let active = continuous || end.is_some();
+        let policy = active.then(|| {
             let sites = active_sites(state);
-            (!sites.is_empty()).then(|| Policy::new(sites, end))
-        });
+            let meta = target_meta_map(state);
+            let stats = &state["stats"];
+            let collect = stats["collectStatistics"].as_bool().unwrap_or(false);
+            let attempts_enabled = stats["metrics"]["attempts"].as_bool().unwrap_or(false);
+            let show = collect
+                && attempts_enabled
+                && stats["showAttemptWarnings"].as_bool().unwrap_or(true);
+            let session_attempts = stats["sessionAttempts"].as_u64().unwrap_or(0);
+            let today_attempts = stats["todayAttempts"].as_u64().unwrap_or(0);
+            (!sites.is_empty()).then(|| {
+                Policy::new(
+                    sites,
+                    end,
+                    continuous,
+                    meta,
+                    session_attempts,
+                    today_attempts,
+                    show,
+                )
+            })
+        }).flatten();
         let _ = monitor.0.send(policy);
     }
 }
@@ -75,7 +156,14 @@ pub fn update(app: &AppHandle, state: &Value) {
 struct BlockedPage {
     site: String,
     host: String,
-    session_end: i64,
+    session_end: Option<i64>,
+    continuous: bool,
+    reason: Option<String>,
+    profile_name: Option<String>,
+    next_rule_change: Option<i64>,
+    session_attempts: u64,
+    today_attempts: u64,
+    show_attempt_warnings: bool,
 }
 
 struct Cover {
@@ -128,13 +216,12 @@ pub async fn check_website_overlays(app: AppHandle) -> Result<OverlayCheck, Stri
         } else {
             Default::default()
         };
-        let end = state
-            .as_ref()
-            .and_then(|state| state["sessionEnd"].as_i64())
-            .unwrap_or(0);
+        let end = state.as_ref().and_then(|state| state["sessionEnd"].as_i64());
+        let continuous = state.as_ref().is_some_and(|s| s["continuous"] == true);
         let sites = state.as_ref().map(active_sites).unwrap_or_default();
+        let meta = state.as_ref().map(target_meta_map).unwrap_or_default();
         let blocked_sites = sites.len();
-        let policy = Policy::new(sites, end);
+        let policy = Policy::new(sites, end, continuous, meta, 0, 0, false);
         let hosts = snapshot
             .windows
             .iter()
@@ -151,7 +238,7 @@ pub async fn check_website_overlays(app: AppHandle) -> Result<OverlayCheck, Stri
             app_path,
             accessibility_allowed,
             helper_connected: state.as_ref().is_some_and(|state| state["ready"] == true),
-            session_active: end > Local::now().timestamp(),
+            session_active: continuous || end.is_some_and(|e| e > Local::now().timestamp()),
             blocked_sites,
             browser_windows: snapshot.visible,
             readable_tabs: hosts.clone().count(),
@@ -222,7 +309,7 @@ pub fn install(app: &AppHandle) {
         loop {
             if policy
                 .as_ref()
-                .is_some_and(|policy| policy.end <= Local::now().timestamp())
+                .is_some_and(|policy| !policy.continuous && policy.end.is_some_and(|e| e <= Local::now().timestamp()))
             {
                 policy = None;
             }
@@ -235,10 +322,18 @@ pub fn install(app: &AppHandle) {
                     .filter_map(|window| {
                         let host = window.host.as_ref()?;
                         let site = policy.site(host)?;
+                        let meta = policy.meta.get(site);
                         let page = BlockedPage {
                             site: site.into(),
                             host: host.clone(),
                             session_end: policy.end,
+                            continuous: meta.map_or(policy.continuous, |m| m.continuous),
+                            reason: meta.and_then(|m| m.reason.clone()),
+                            profile_name: meta.and_then(|m| m.profile_name.clone()),
+                            next_rule_change: meta.and_then(|m| m.next_rule_change),
+                            session_attempts: policy.session_attempts,
+                            today_attempts: policy.today_attempts,
+                            show_attempt_warnings: policy.show_attempt_warnings,
                         };
                         Some((window, page))
                     })
@@ -311,6 +406,7 @@ fn reconcile(app: &AppHandle, pages: Vec<(BrowserWindow, BlockedPage)>) {
                 }
                 Err(error) => {
                     eprintln!("Could not open a website overlay: {error}");
+                    crate::logger::log("ERROR", "overlay", &format!("Could not open a website overlay: {error}"));
                 }
             }
         }
@@ -412,7 +508,12 @@ mod tests {
                 "example.com".into(),
                 "m.example.com".into(),
             ],
-            100,
+            Some(100),
+            false,
+            BTreeMap::new(),
+            0,
+            0,
+            false,
         );
         assert_eq!(policy.site("old.reddit.com"), Some("reddit.com"));
         assert_eq!(policy.site("sub.redd.it"), Some("reddit.com"));

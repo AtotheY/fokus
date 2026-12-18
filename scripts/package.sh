@@ -1,5 +1,6 @@
 #!/bin/bash
 set -euo pipefail
+umask 022
 cd "$(dirname "$0")/.."
 npm run build:ui
 command -v cargo >/dev/null || { echo "Install stable Rust and put cargo on PATH." >&2; exit 1; }
@@ -37,6 +38,9 @@ for size in 16 32 128 256 512; do
   sips -z "$double" "$double" desktop/icons/icon.png --out "target/Nomore.iconset/icon_${size}x${size}@2x.png" >/dev/null
 done
 iconutil -c icns target/Nomore.iconset -o "$res/Nomore.icns"
+# Ensure Finder, Dock, LaunchServices, and iconservicesagent can read the bundle and icons
+# even when packaged under a restrictive shell umask (e.g. 077).
+chmod -R u+rwX,go+rX,go-w "$app"
 sign=(--force --sign "${NOMORE_SIGN_IDENTITY:--}")
 if [[ -n "${NOMORE_SIGN_IDENTITY:-}" ]]; then
   sign+=(--options runtime --timestamp)
@@ -56,7 +60,7 @@ fi
 # Standard Installer payload. No install hooks or automatic helper activation.
 staging=$(mktemp -d "$PWD/target/pkg.XXXXXX")
 trap 'rm -rf "$staging"' EXIT
-ditto "$app" "$staging/Nomore.app"
+ditto --norsrc --noextattr --noqtn "$app" "$staging/Nomore.app"
 chmod -R u+rwX,go+rX,go-w "$staging/Nomore.app"
 pkgbuild --root "$staging" --install-location /Applications --ownership recommended \
   --identifier io.github.rezayov.nomore --version "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' desktop/Info.plist)" \

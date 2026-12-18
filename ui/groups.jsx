@@ -16,7 +16,6 @@ import {
 } from "lucide-react";
 import { IdentityIcon, SitePreviews } from "./identity";
 import { invoke } from "./settings";
-import { useBreakPause } from "./website";
 
 const groupIcon = (name) =>
   ({
@@ -49,14 +48,17 @@ function Access({
   setOpen,
   act,
   busy,
-  delay,
   sessionEnd,
 }) {
   const allowed = until > now;
-  const remaining = useBreakPause(open && !allowed, delay);
   async function choose(minutes) {
     const action = minutes
-      ? { type: "break", site: item.key, minutes }
+      ? {
+          type: "break",
+          site: item.key,
+          minutes,
+          idempotencyKey: `${item.key}-${minutes}-${Date.now()}`,
+        }
       : { type: "resume", site: item.key };
     if (await act(action)) setOpen(false);
   }
@@ -100,9 +102,7 @@ function Access({
             ? (until >= sessionEnd
                 ? "Session ends at "
                 : "Blocking resumes at ") + clock(until)
-            : remaining
-              ? "Available in " + remaining + "s"
-              : "Unblock temporarily"}
+            : "Request timed access"}
         </p>
         {allowed ? (
           <Button
@@ -115,14 +115,14 @@ function Access({
           </Button>
         ) : (
           <div className="access-durations">
-            {[5, 10, 15].map((m) => (
+            {[2, 5, 10].map((m) => (
               <Button
                 size="1"
                 key={m}
                 data-default={m === 5 ? "true" : undefined}
                 variant={m === 5 ? "solid" : "soft"}
                 onClick={() => choose(m)}
-                disabled={busy || remaining > 0}
+                disabled={busy}
               >
                 {m} min
               </Button>
@@ -139,7 +139,6 @@ export function SessionGroups({
   active,
   busy,
   act,
-  delay,
   clock,
   onEdit,
 }) {
@@ -209,7 +208,7 @@ export function SessionGroups({
                       <div className="item-end">
                         {available ? (
                           <Access
-                            {...{ item, now, clock, act, busy, delay }}
+                            {...{ item, now, clock, act, busy }}
                             sessionEnd={state.sessionEnd}
                             until={state.rules.siteBreaks[item.key] || 0}
                             open={access === item.key}
@@ -342,7 +341,7 @@ export function Groups({
             <Button variant="soft" size="1" onClick={() => show("sites")}>
               Add sites
             </Button>
-            <Button variant="soft" size="1" onClick={() => show("apps")}>
+            <Button variant="soft" size="1" data-guide-target="group-apps" onClick={() => show("apps")}>
               Add apps
             </Button>
           </div>

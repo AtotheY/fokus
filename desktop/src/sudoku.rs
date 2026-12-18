@@ -38,20 +38,79 @@ impl Size {
 
     /// Maps the shared Sudoku difficulty tier (6 = light, 8 = standard, 10 = hard)
     /// to the target number of blank cells for each board size.
-    pub const fn target_blanks(self, tier: u8) -> usize {
+    pub const fn checked_target_blanks(self, tier: u8) -> Option<usize> {
         match (self, tier) {
-            (Self::Mini, 6) => 6,
-            (Self::Mini, 8) => 8,
-            (Self::Mini, _) => 10,
-            (Self::Medium, 6) => 16,
-            (Self::Medium, 8) => 20,
+            (Self::Mini, 6) => Some(6),
+            (Self::Mini, 8) => Some(8),
+            (Self::Mini, 10) => Some(10),
+            (Self::Medium, 6) => Some(16),
+            (Self::Medium, 8) => Some(20),
+            (Self::Medium, 10) => Some(24),
+            (Self::Classic, 6) => Some(38),
+            (Self::Classic, 8) => Some(46),
+            (Self::Classic, 10) => Some(54),
+            _ => None,
+        }
+    }
+
+    pub const fn target_blanks(self, tier: u8) -> usize {
+        match self.checked_target_blanks(tier) {
+            Some(blanks) => blanks,
+            None => match self {
+                Self::Mini => 10,
+                Self::Medium => 24,
+                Self::Classic => 54,
+            },
+        }
+    }
+
+    pub const fn required_complexity(self, tier: u8) -> usize {
+        match (self, tier) {
+            (Self::Medium, 10) | (Self::Classic, 10) => 1,
+            _ => 0,
+        }
+    }
+
+    pub const fn default_max_attempts(self, tier: u8) -> usize {
+        match (self, tier) {
+            (Self::Mini, _) => 24,
+            (Self::Medium, 10) => 96,
             (Self::Medium, _) => 24,
-            (Self::Classic, 6) => 38,
-            (Self::Classic, 8) => 46,
-            (Self::Classic, _) => 54,
+            (Self::Classic, 10) => 64,
+            (Self::Classic, _) => 32,
         }
     }
 }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GenerationError {
+    InvalidTier(u8),
+    AttemptsExhausted {
+        size: Size,
+        tier: u8,
+        attempts: usize,
+    },
+}
+
+impl std::fmt::Display for GenerationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidTier(tier) => write!(f, "Invalid Sudoku difficulty tier ({tier})."),
+            Self::AttemptsExhausted {
+                size,
+                tier,
+                attempts,
+            } => write!(
+                f,
+                "Could not generate a {}×{} Sudoku for tier {tier} within {attempts} attempts.",
+                size.side(),
+                size.side()
+            ),
+        }
+    }
+}
+
+impl std::error::Error for GenerationError {}
 
 pub struct Puzzle {
     pub size: Size,
@@ -226,24 +285,62 @@ impl Solver {
     }
 }
 
-pub fn generate(size: Size, tier: u8) -> Puzzle {
-    let target = size.target_blanks(tier);
+pub fn validate_puzzle(size: Size, tier: u8, clues: &[u8], solution: &[u8]) -> Result<(), String> {
+    let target = size
+        .checked_target_blanks(tier)
+        .ok_or_else(|| format!("Invalid Sudoku tier {tier}."))?;
     let cells = size.cells();
-    let want_nontrivial = size != Size::Mini && tier >= 10;
-    let max_attempts = match (size, tier) {
-        (Size::Mini, _) => 4,
-        (Size::Medium, 10) => 16,
-        (Size::Medium, _) => 6,
-        (Size::Classic, 10) => 16,
-        (Size::Classic, _) => 6,
-    };
+    if clues.len() != cells || solution.len() != cells {
+        return Err("Sudoku board size mismatch.".into());
+    }
+    let blanks = clues.iter().filter(|&&v| v == 0).count();
+    if blanks != target {
+        return Err(format!(
+            "Sudoku blank count {blanks} did not match tier target {target}."
+        ));
+    }
+    let side = size.side() as u8;
+    for i in 0..cells {
+        let s = solution[i];
+        if s == 0 || s > side {
+            return Err("Sudoku solution contains an out-of-range digit.".into());
+        }
+        if clues[i] != 0 && clues[i] != s {
+            return Err("Sudoku clue disagrees with solution.".into());
+        }
+    }
+    let mut check = Solver::from_board(size, clues.to_vec());
+    if check.count_solutions(2) != 1 {
+        return Err("Sudoku puzzle does not have a unique solution.".into());
+    }
+    let min_complexity = size.required_complexity(tier);
+    if min_complexity > 0 && Solver::naked_singles_remaining(size, clues) < min_complexity {
+        return Err("Sudoku puzzle did not meet required logical complexity.".into());
+    }
+    Ok(())
+}
 
-    let mut best: Option<(usize, usize, Vec<u8>, Vec<u8>)> = None;
+pub fn try_generate(size: Size, tier: u8) -> Result<Puzzle, GenerationError> {
+    let max_attempts = size.default_max_attempts(tier);
+    try_generate_with_limit(size, tier, max_attempts)
+}
+
+pub fn try_generate_with_limit(
+    size: Size,
+    tier: u8,
+    max_attempts: usize,
+) -> Result<Puzzle, GenerationError> {
+    let target = size
+        .checked_target_blanks(tier)
+        .ok_or(GenerationError::InvalidTier(tier))?;
+    let cells = size.cells();
+    let min_complexity = size.required_complexity(tier);
 
     for _ in 0..max_attempts {
         let mut solver = Solver::from_board(size, vec![0; cells]);
-        let filled = solver.fill_random();
-        debug_assert!(filled);
+        if !solver.fill_random() {
+            continue;
+        }
         let solution = solver.board.clone();
 
         let mut order: Vec<usize> = (0..cells).collect();
@@ -263,33 +360,31 @@ pub fn generate(size: Size, tier: u8) -> Puzzle {
             }
         }
 
+        if removed != target {
+            continue;
+        }
         let clues = solver.board;
-        let complexity = if want_nontrivial && removed == target {
-            Solver::naked_singles_remaining(size, &clues)
-        } else {
-            0
-        };
-
-        let is_better = best
-            .as_ref()
-            .is_none_or(|(best_removed, best_complexity, _, _)| {
-                (removed, complexity) > (*best_removed, *best_complexity)
+        if min_complexity > 0 && Solver::naked_singles_remaining(size, &clues) < min_complexity {
+            continue;
+        }
+        if validate_puzzle(size, tier, &clues, &solution).is_ok() {
+            return Ok(Puzzle {
+                size,
+                clues,
+                solution,
             });
-        if is_better {
-            best = Some((removed, complexity, clues, solution));
-        }
-
-        if removed == target && (!want_nontrivial || complexity > 0) {
-            break;
         }
     }
 
-    let (_, _, clues, solution) = best.expect("sudoku generator produces a board");
-    Puzzle {
+    Err(GenerationError::AttemptsExhausted {
         size,
-        clues,
-        solution,
-    }
+        tier,
+        attempts: max_attempts,
+    })
+}
+
+pub fn generate(size: Size, tier: u8) -> Puzzle {
+    try_generate(size, tier).expect("sudoku generator produces a board")
 }
 
 #[cfg(test)]
@@ -378,13 +473,44 @@ mod tests {
                     }
                 }
                 if tier == 10 {
-                    assert!(
-                        nontrivial > 0,
-                        "expected hard {:?} puzzles to require more than naked singles",
+                    assert_eq!(
+                        nontrivial, runs,
+                        "expected every hard {:?} puzzle to require more than naked singles",
                         size
                     );
                 }
             }
         }
+    }
+
+    #[test]
+    fn invalid_tiers_and_exhausted_attempts_fail_without_serving_easier_boards() {
+        for bad_tier in [0, 5, 7, 9, 11] {
+            assert_eq!(
+                try_generate(Size::Mini, bad_tier).err(),
+                Some(GenerationError::InvalidTier(bad_tier))
+            );
+            assert_eq!(
+                try_generate(Size::Medium, bad_tier).err(),
+                Some(GenerationError::InvalidTier(bad_tier))
+            );
+            assert_eq!(
+                try_generate(Size::Classic, bad_tier).err(),
+                Some(GenerationError::InvalidTier(bad_tier))
+            );
+        }
+        assert_eq!(
+            try_generate_with_limit(Size::Classic, 10, 0).err(),
+            Some(GenerationError::AttemptsExhausted {
+                size: Size::Classic,
+                tier: 10,
+                attempts: 0,
+            })
+        );
+        // A valid puzzle with one extra filled clue (easier than target) must fail validation.
+        let mut p = try_generate(Size::Mini, 8).unwrap();
+        let blank_idx = p.clues.iter().position(|&v| v == 0).unwrap();
+        p.clues[blank_idx] = p.solution[blank_idx];
+        assert!(validate_puzzle(Size::Mini, 8, &p.clues, &p.solution).is_err());
     }
 }

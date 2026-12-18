@@ -18,8 +18,13 @@ fn main() -> std::io::Result<()> {
         let strict = UnixStream::connect(SOCKET)
             .ok()
             .and_then(|stream| query(stream, &request).ok())
-            .and_then(|status| status["strictUntil"].as_i64())
-            .is_some_and(|end| end > chrono::Local::now().timestamp());
+            .is_some_and(|status| {
+                status["strictActive"].as_bool().unwrap_or_else(|| {
+                    status["strictUntil"]
+                        .as_i64()
+                        .is_some_and(|end| end > chrono::Local::now().timestamp())
+                })
+            });
         if strict {
             let running = autoreleasepool(|_| {
                 let id = NSString::from_str("io.github.rezayov.nomore");

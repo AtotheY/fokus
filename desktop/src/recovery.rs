@@ -82,6 +82,7 @@ pub fn disable() {
             ) {
                 if let Err(error) = service.unregisterAndReturnError() {
                     eprintln!("Could not unregister Nomore recovery: {error}");
+                    crate::logger::log("ERROR", "recovery", &format!("Could not unregister Nomore recovery: {error}"));
                 }
             }
         }

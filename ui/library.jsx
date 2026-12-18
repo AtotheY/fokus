@@ -107,7 +107,7 @@ export function DailyShelf({ now, report, blocked }) {
             {editing ? <Check size={14}/> : <SlidersHorizontal size={14}/>}
             {editing ? "Done editing" : "Edit shelf"}
           </button>}
-          <button className="text-action" onClick={()=>setAdding(true)}><Plus size={14}/> Add game</button>
+          <button className="text-action" data-guide-target="shelf-game" onClick={()=>setAdding(true)}><Plus size={14}/> Add game</button>
         </div>
       </div>
       <div className="shelf-summary">

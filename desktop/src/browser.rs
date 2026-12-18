@@ -66,13 +66,47 @@ pub fn authorized() -> bool {
     unsafe { objc2_application_services::AXIsProcessTrusted() }
 }
 
+fn prompt_accessibility() -> bool {
+    let key = unsafe { objc2_application_services::kAXTrustedCheckOptionPrompt };
+    let val: &CFType = CFBoolean::new(true).as_ref();
+    let options = CFDictionary::from_slices(&[key], &[val]);
+    let raw: &CFDictionary = unsafe { options.cast_unchecked() };
+    unsafe { objc2_application_services::AXIsProcessTrustedWithOptions(Some(raw)) }
+}
+
 #[tauri::command]
 pub fn open_browser_access_settings() -> Result<(), String> {
+    if crate::sandbox().is_none() && !authorized() {
+        // Ask macOS to register the current running binary copy in Accessibility.
+        let _ = prompt_accessibility();
+    }
     std::process::Command::new("/usr/bin/open")
         .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
         .spawn()
         .map(|_| ())
         .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub fn reset_browser_access() -> Result<bool, String> {
+    if crate::sandbox().is_some() {
+        return Ok(authorized());
+    }
+    let bundle_id = std::env::var("NOMORE_BUNDLE_ID")
+        .unwrap_or_else(|_| "io.github.rezayov.nomore".into());
+    // Scoped strictly to Nomore's own stale TCC Accessibility entry after reinstall.
+    let status = std::process::Command::new("/usr/bin/tccutil")
+        .args(["reset", "Accessibility", &bundle_id])
+        .status()
+        .map_err(|e| e.to_string())?;
+    if !status.success() {
+        return Err("macOS could not reset Nomore’s Accessibility entry. Remove it manually in System Settings → Accessibility and re-add this copy.".into());
+    }
+    let trusted = prompt_accessibility();
+    let _ = std::process::Command::new("/usr/bin/open")
+        .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+        .spawn();
+    Ok(trusted)
 }
 
 pub fn close_tab(pid: i32, window_frame: CGRect) -> Result<(), String> {
@@ -154,6 +188,7 @@ pub struct BrowserWindow {
     pub frame: CGRect,
     pub window_frame: CGRect,
     pub host: Option<String>,
+    focused: bool,
 }
 
 #[derive(Default)]
@@ -311,6 +346,7 @@ impl BrowserScan {
                         frame: content,
                         window_frame: target.frame,
                         host,
+                        focused: focused.as_ref() == Some(&window),
                     });
                 }
             }
@@ -320,6 +356,36 @@ impl BrowserScan {
             windows: result,
         }
     }
+}
+
+/// Returns `(targets, eligible)` for daily usage metering.
+/// Measures ONLY the frontmost active Mac app bundle ID or, when Accessibility
+/// permission is granted, the frontmost supported browser's focused tab host.
+/// Never logs URLs, paths, or tab titles.
+pub fn frontmost_usage_targets(scan: &mut BrowserScan) -> (Vec<String>, bool) {
+    autoreleasepool(|_| {
+        let workspace = NSWorkspace::sharedWorkspace();
+        let Some(front) = workspace.frontmostApplication() else {
+            return (vec![], false);
+        };
+        let Some(bundle) = front.bundleIdentifier().map(|b| b.to_string()) else {
+            return (vec![], false);
+        };
+        if bundle == "io.github.rezayov.nomore" {
+            return (vec![], false);
+        }
+        let pid = front.processIdentifier();
+        let mut targets = vec![format!("app:{bundle}")];
+        if authorized() {
+            if let Some(host) = scan.snapshot().windows.into_iter()
+                .find(|window| window.pid == pid && window.focused)
+                .and_then(|window| window.host)
+            {
+                targets.push(host);
+            }
+        }
+        (targets, true)
+    })
 }
 
 struct WindowFrame {

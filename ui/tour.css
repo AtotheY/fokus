@@ -1,0 +1,85 @@
+.page-guide {
+  display: grid;
+  justify-items: end;
+  gap: 5px;
+  margin-block: -16px 6px;
+}
+
+.page-guide-icon {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--subtext);
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 1;
+}
+
+.page-guide-icon:hover,
+.page-guide-icon[aria-expanded="true"] {
+  color: var(--text);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+
+.page-guide-card {
+  width: min(100%, 340px);
+  padding: 10px 12px 12px;
+  text-align: left;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--outline);
+  border-inline-start: 2px solid var(--accent);
+  border-radius: 8px;
+}
+
+.page-guide-head,
+.page-guide-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.page-guide-head {
+  justify-content: space-between;
+}
+
+.page-guide-card h2 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.page-guide-card p {
+  margin: 3px 0 9px;
+  color: var(--subtext);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.page-guide-actions {
+  flex-wrap: wrap;
+}
+
+.page-guide-progress {
+  margin-inline-start: auto;
+  color: var(--subtext);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+[data-guide-target]:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+.blocked-app > .page-guide {
+  position: absolute;
+  inset: 12px 16px auto auto;
+  width: min(calc(100% - 32px), 340px);
+  margin: 0;
+  z-index: 1;
+}

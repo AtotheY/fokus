@@ -15,8 +15,8 @@ pub fn take_blocked_app(app: AppHandle) -> Option<String> {
 fn validate_quittable_app(id: &str) -> Result<String, String> {
     let bundle_id = id.strip_prefix("app:").unwrap_or(id).trim();
     if bundle_id.is_empty()
-        || bundle_id == "io.github.rezayov.nomore"
-        || bundle_id == "com.apple.finder"
+        || bundle_id.eq_ignore_ascii_case("io.github.rezayov.nomore")
+        || bundle_id.eq_ignore_ascii_case("com.apple.finder")
     {
         return Err("That app cannot be quit from Nomore.".into());
     }
@@ -44,7 +44,7 @@ pub async fn quit_blocked_app(app: AppHandle, id: String) -> Result<(), String> 
         for running in workspace.runningApplications().iter() {
             let matches = running
                 .bundleIdentifier()
-                .is_some_and(|current| current.to_string() == bundle_id);
+                .is_some_and(|current| current.to_string().eq_ignore_ascii_case(&bundle_id));
             if matches && !running.isTerminated() && !running.terminate() {
                 any_failed = true;
             }
@@ -111,6 +111,30 @@ pub async fn installed_apps() -> Result<Vec<MacApp>, String> {
     .map_err(|e| e.to_string())
 }
 
+#[link(name = "CoreGraphics", kind = "framework")]
+extern "C" {
+    fn CGEventSourceSecondsSinceLastEventType(state_id: i32, event_type: u32) -> f64;
+}
+
+pub fn foreground_usage() -> Option<String> {
+    const COMBINED_SESSION_STATE: i32 = 0;
+    const ANY_INPUT_EVENT: u32 = u32::MAX;
+    let idle_seconds = unsafe {
+        CGEventSourceSecondsSinceLastEventType(COMBINED_SESSION_STATE, ANY_INPUT_EVENT)
+    };
+    if !(0.0..120.0).contains(&idle_seconds)
+        || crate::foreground::display_is_asleep()
+        || crate::foreground::screen_is_locked()
+    {
+        return None;
+    }
+    objc2::rc::autoreleasepool(|_| {
+        let front = NSWorkspace::sharedWorkspace().frontmostApplication()?;
+        let bundle = front.bundleIdentifier()?.to_string();
+        (front.processIdentifier() != std::process::id() as i32).then_some(bundle)
+    })
+}
+
 pub fn protect(app: &AppHandle, ids: &Value) {
     let Some(ids) = ids.as_array() else { return };
     if ids.is_empty() || crate::sandbox().is_some() {
@@ -126,9 +150,9 @@ pub fn protect(app: &AppHandle, ids: &Value) {
             return;
         };
         let key = format!("app:{id}");
-        if ids.iter().any(|v| v.as_str() == Some(&key)) {
+        if let Some(target) = ids.iter().filter_map(Value::as_str).find(|id| id.eq_ignore_ascii_case(&key)) {
             front.hide();
-            *handle.state::<BlockedApp>().0.lock().unwrap() = Some(key);
+            *handle.state::<BlockedApp>().0.lock().unwrap() = Some(target.to_owned());
             crate::menubar::show(&handle, "blocked-app");
         }
     });

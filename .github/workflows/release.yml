@@ -7,34 +7,78 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.5.0)"
+        description: "Published Git tag to build (for example v0.6.0)"
         required: true
-        default: "v0.5.0"
+        type: string
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  source:
+    name: Verify the release tag
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      sha: ${{ steps.version.outputs.sha }}
+    steps:
+      - name: Validate tag format
+        id: tag
+        env:
+          REQUESTED_TAG: ${{ inputs.tag || github.ref_name }}
+        shell: bash
+        run: |
+          [[ "$REQUESTED_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "name=$REQUESTED_TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Check out the tag
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: refs/tags/${{ steps.tag.outputs.name }}
+          persist-credentials: false
+
+      - name: Match package version and record the commit
+        id: version
+        env:
+          TAG: ${{ steps.tag.outputs.name }}
+        shell: bash
+        run: |
+          [[ "$TAG" == "v$(node -p 'require("./package.json").version')" ]]
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  security:
+    needs: source
+    uses: ./.github/workflows/security.yml
+    with:
+      ref: ${{ needs.source.outputs.sha }}
+
   build-mac:
-    name: Build & Publish macOS Release
+    name: Build and verify macOS packages
+    needs: [source, security]
     runs-on: macos-15
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - name: Check out audited source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.source.outputs.sha }}
+          persist-credentials: false
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
-          cache: "npm"
+          cache: npm
 
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
 
       - name: Cache Cargo
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          workspaces: desktop -> target
+          workspaces: . -> target
 
       - name: Install dependencies
         run: npm ci
@@ -42,32 +86,52 @@ jobs:
       - name: Run tests
         run: npm test
 
-      - name: Build Nomore.app, ZIP, and PKG
+      - name: Build the app, ZIP, and PKG
         run: npm run build
 
       - name: Run packaged helper sandbox test
         run: python3 tests/helper.py
 
-      - name: Determine release tag
-        id: tag
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "name=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
-          else
-            echo "name=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
-          fi
+      - name: Calculate package checksums
+        working-directory: dist
+        run: shasum -a 256 Nomore.pkg Nomore-arm64.zip > SHA256SUMS.txt
 
-      - name: Publish GitHub Release
+      - name: Store verified packages
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: macos-release
+          if-no-files-found: error
+          path: |
+            dist/Nomore.pkg
+            dist/Nomore-arm64.zip
+            dist/SHA256SUMS.txt
+
+  publish:
+    name: Publish GitHub release
+    needs: [source, build-mac]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Retrieve verified packages
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: macos-release
+          path: dist
+
+      - name: Publish assets for the verified tag
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.source.outputs.tag }}
+          VERIFIED_SHA: ${{ needs.source.outputs.sha }}
+        shell: bash
         run: |
-          TAG="${{ steps.tag.outputs.name }}"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/Nomore.pkg dist/Nomore-arm64.zip --clobber
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)" == "$VERIFIED_SHA" ]]
+          (cd dist && sha256sum --check SHA256SUMS.txt)
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/Nomore.pkg dist/Nomore-arm64.zip dist/SHA256SUMS.txt \
+              --repo "$GITHUB_REPOSITORY"
           else
-            gh release create "$TAG" \
-              dist/Nomore.pkg \
-              dist/Nomore-arm64.zip \
-              --title "Nomore $TAG" \
-              --generate-notes
+            gh release create "$TAG" dist/Nomore.pkg dist/Nomore-arm64.zip dist/SHA256SUMS.txt \
+              --repo "$GITHUB_REPOSITORY" --verify-tag --title "Nomore $TAG" --generate-notes
           fi

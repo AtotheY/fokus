@@ -1,6 +1,13 @@
+pub mod app_usage;
+pub mod daily_limits;
 pub mod gate;
 mod groups;
-mod sudoku;
+pub mod liveness;
+pub mod pending_edits;
+pub mod policy;
+pub mod stats;
+pub mod sudoku;
+pub mod timeline;
 use chrono::{DateTime, Datelike, Duration, Local, TimeZone, Timelike};
 pub use groups::{Group, GroupEdit, MacApp};
 use serde::{Deserialize, Serialize};
@@ -16,7 +23,22 @@ use std::{
 
 pub const SERVICE: &str = "/Library/Application Support/Nomore";
 pub const SOCKET: &str = "/var/run/io.github.rezayov.nomore.sock";
-pub const PROTOCOL_VERSION: u64 = 7;
+// Version 10 adds opt-in app usage summaries and the Statistics Complete ban shortcut.
+pub const PROTOCOL_VERSION: u64 = 10;
+pub const SCHEMA_VERSION: u32 = 2;
+pub const MIGRATED_FOCUS_TIME_ID: &str = "migrated-working-hours";
+pub const MIGRATED_FOCUS_TIME_NAME: &str = "Working hours";
+pub const MAX_FOCUS_TIMES: usize = 32;
+pub const MAX_PROFILES: usize = 48;
+pub const MAX_DAILY_LIMITS: usize = 128;
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_revision() -> u64 {
+    1
+}
 
 pub fn query(
     mut stream: UnixStream,
@@ -63,6 +85,42 @@ impl Schedule {
     }
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PlannedWindow {
+    pub enabled: bool,
+    pub days: Vec<u32>, // Monday is zero.
+    pub start: u32,
+    pub end: u32,
+    pub group_ids: Vec<u32>,
+}
+
+impl PlannedWindow {
+    pub fn valid(&self) -> bool {
+        self.start < 1440
+            && self.end < 1440
+            && self.start != self.end
+            && !self.days.is_empty()
+            && self.days.len() <= 7
+            && self.days.iter().all(|d| *d <= 6)
+            && !self.group_ids.is_empty()
+    }
+
+    pub fn active<T: TimeZone>(&self, at: DateTime<T>) -> bool {
+        if !self.enabled || !self.valid() {
+            return false;
+        }
+        let day = at.weekday().num_days_from_monday();
+        let mins = at.hour() * 60 + at.minute();
+        if self.start < self.end {
+            self.days.contains(&day) && (self.start..self.end).contains(&mins)
+        } else {
+            (self.days.contains(&day) && mins >= self.start)
+                || (self.days.contains(&((day + 6) % 7)) && mins < self.end)
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum Step {
@@ -94,6 +152,8 @@ pub struct Pomodoro {
     pub focus_minutes: u32,
     pub break_minutes: u32,
     pub sessions: u32,
+    #[serde(default)]
+    pub block_during_rest: bool,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -114,6 +174,8 @@ pub struct PomodoroState {
     pub end: i64,
     pub focus_minutes: u32,
     pub break_minutes: u32,
+    #[serde(default)]
+    pub block_during_rest: bool,
 }
 
 impl Pomodoro {
@@ -163,13 +225,276 @@ impl Pomodoro {
             end,
             focus_minutes: self.focus_minutes,
             break_minutes: self.break_minutes,
+            block_during_rest: self.block_during_rest,
         })
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DayRange {
+    pub start: u32, // minutes from midnight, 0..1440
+    pub end: u32,   // minutes from midnight, 1..=1440; end < start represents overnight
+}
+
+impl DayRange {
+    pub fn valid(&self) -> bool {
+        self.start < 1440 && self.end <= 1440 && self.start != self.end && !(self.end == 0)
+    }
+
+    pub fn is_overnight(&self) -> bool {
+        self.end < self.start
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DayExclusion {
+    pub start: u32,
+    pub end: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_ids: Option<Vec<u32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// True for exclusions migrated from legacy planned social windows;
+    /// Strict mode continues to override those exclusions.
+    #[serde(default)]
+    pub from_planned_window: bool,
+}
+
+impl DayExclusion {
+    pub fn valid(&self) -> bool {
+        self.start < 1440 && self.end <= 1440 && self.start != self.end && self.end > 0
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DaySchedule {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub all_day: bool,
+    #[serde(default)]
+    pub ranges: Vec<DayRange>,
+    #[serde(default)]
+    pub exclusions: Vec<DayExclusion>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ScheduleMode {
+    #[default]
+    Simple,
+    Advanced,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FocusAssignment {
+    pub group_id: u32,
+    pub profile_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FocusTime {
+    pub id: String,
+    pub name: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub paused: bool,
+    #[serde(default = "default_revision")]
+    pub revision: u64,
+    #[serde(default)]
+    pub mode: ScheduleMode,
+    #[serde(default)]
+    pub days: Vec<DaySchedule>, // 7 entries indexed 0=Monday..6=Sunday
+    #[serde(default)]
+    pub sync_groups: Vec<Vec<u32>>,
+    #[serde(default)]
+    pub assignments: Vec<FocusAssignment>,
+    #[serde(default)]
+    pub skipped_until: i64,
+}
+
+impl FocusTime {
+    pub fn empty_days() -> Vec<DaySchedule> {
+        vec![DaySchedule::default(); 7]
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DailyLimitMode {
+    #[default]
+    Usage,
+    AccessAllowance,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DailyLimit {
+    pub id: String,
+    pub target: String, // canonical domain (e.g. "instagram.com") or "app:<bundleId>"
+    pub limit_minutes: u32,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub mode: DailyLimitMode,
+    #[serde(default)]
+    pub user_consented_allowance: bool,
+    #[serde(default = "default_revision")]
+    pub revision: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_increase_minutes: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_increase_day: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueuedSession {
+    pub kind: String, // "normal" | "pomodoro"
+    pub profile_id: String,
+    #[serde(default)]
+    pub group_ids: Vec<u32>,
+    #[serde(default)]
+    pub targets: Vec<String>,
+    #[serde(default)]
+    pub minutes: u32,
+    #[serde(default)]
+    pub focus_minutes: u32,
+    #[serde(default)]
+    pub break_minutes: u32,
+    #[serde(default)]
+    pub sessions: u32,
+    #[serde(default = "default_true")]
+    pub block_during_rest: bool,
+}
+
+pub fn validate_target_key(raw: &str) -> Result<String, String> {
+    if let Some(bundle_id) = raw.strip_prefix("app:") {
+        if bundle_id.is_empty()
+            || bundle_id.len() > 180
+            || !bundle_id.contains('.')
+            || !bundle_id
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b".-_".contains(&c))
+        {
+            return Err("Invalid Mac application identifier.".into());
+        }
+        Ok(format!("app:{bundle_id}"))
+    } else {
+        domain(raw)
+    }
+}
+
+pub fn validate_focus_time(
+    ft: &FocusTime,
+    groups: &[Group],
+    profiles: &[policy::BlockerProfile],
+) -> Result<(), String> {
+    if !policy::valid_identifier(&ft.id) {
+        return Err("Invalid focus time identifier.".into());
+    }
+    policy::valid_display_name(&ft.name)?;
+    if ft.revision == 0 {
+        return Err("Focus time revision must be at least 1.".into());
+    }
+    if ft.days.len() != 7 {
+        return Err("Focus time must define exactly 7 days (Monday–Sunday).".into());
+    }
+    for (idx, day) in ft.days.iter().enumerate() {
+        if !day.all_day {
+            for r in &day.ranges {
+                if !r.valid() {
+                    return Err(format!("Invalid time range on day {idx}."));
+                }
+            }
+        }
+        for ex in &day.exclusions {
+            if !ex.valid() {
+                return Err(format!("Invalid exclusion range on day {idx}."));
+            }
+            if let Some(gids) = &ex.group_ids {
+                if gids.is_empty() {
+                    return Err("Scoped exclusion must reference at least one group.".into());
+                }
+                for gid in gids {
+                    if !groups.iter().any(|g| g.id == *gid) {
+                        return Err(format!("Exclusion references unknown group {gid}."));
+                    }
+                }
+            }
+        }
+    }
+    let mut linked_days = BTreeSet::new();
+    for set in &ft.sync_groups {
+        if set.len() < 2 {
+            return Err("Linked day set must contain at least two days.".into());
+        }
+        for &d in set {
+            if d > 6 || !linked_days.insert(d) {
+                return Err("Invalid or overlapping synced days.".into());
+            }
+        }
+    }
+    let mut seen_groups = BTreeSet::new();
+    for a in &ft.assignments {
+        if !seen_groups.insert(a.group_id) {
+            return Err(format!(
+                "Group {} is already assigned in this schedule.",
+                a.group_id
+            ));
+        }
+        if !groups.iter().any(|g| g.id == a.group_id) {
+            return Err(format!("Schedule references unknown group {}.", a.group_id));
+        }
+        if !profiles.iter().any(|p| p.id == a.profile_id) {
+            return Err(format!(
+                "Schedule references unknown blocker profile '{}'.",
+                a.profile_id
+            ));
+        }
+    }
+    if ft.enabled && ft.assignments.is_empty() {
+        return Err("Assign at least one group and profile to enable this focus time.".into());
+    }
+    Ok(())
+}
+
+pub fn validate_daily_limit(limit: &DailyLimit) -> Result<(), String> {
+    if !policy::valid_identifier(&limit.id) {
+        return Err("Invalid daily limit identifier.".into());
+    }
+    let canonical = validate_target_key(&limit.target)?;
+    if canonical != limit.target {
+        return Err(format!("Use canonical target '{canonical}'."));
+    }
+    if !(1..=1440).contains(&limit.limit_minutes) {
+        return Err("Daily limit must be between 1 and 1440 minutes.".into());
+    }
+    if limit.revision == 0 {
+        return Err("Daily limit revision must be at least 1.".into());
+    }
+    if limit.mode == DailyLimitMode::AccessAllowance && limit.enabled && !limit.user_consented_allowance {
+        return Err("Daily access allowance mode requires explicit user consent.".into());
+    }
+    if let Some(inc) = limit.pending_increase_minutes {
+        if !(1..=1440).contains(&inc) {
+            return Err("Scheduled daily limit increase must be between 1 and 1440 minutes.".into());
+        }
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Rules {
+    #[serde(default)]
+    pub schema_version: u32,
     #[serde(default)]
     pub strict_mode: bool,
     #[serde(default)]
@@ -185,7 +510,31 @@ pub struct Rules {
     pub sites: Vec<String>,
     pub schedule: Schedule,
     #[serde(default)]
+    pub planned_windows: Vec<PlannedWindow>,
+    #[serde(default)]
+    pub profiles: Vec<policy::BlockerProfile>,
+    #[serde(default)]
+    pub focus_times: Vec<FocusTime>,
+    #[serde(default)]
+    pub daily_limits: Vec<DailyLimit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manual_profile_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manual_profile_revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manual_profile_snapshot: Option<policy::BlockerProfile>,
+    #[serde(default)]
+    pub manual_group_ids: Vec<u32>,
+    #[serde(default)]
+    pub manual_targets: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_manual_queue: Option<QueuedSession>,
+    #[serde(default)]
+    pub pomodoro_block_rest_default: bool,
+    #[serde(default)]
     pub skipped_until: i64,
+    #[serde(default)]
+    pub focus_started_at: i64,
     pub focus_until: i64,
     #[serde(default)]
     pub pomodoro: Option<Pomodoro>,
@@ -205,6 +554,7 @@ impl Default for Rules {
     fn default() -> Self {
         let groups = groups::starter_groups(None);
         Self {
+            schema_version: 0,
             strict_mode: false,
             sequence: vec![],
             blanks: default_blanks(),
@@ -218,7 +568,19 @@ impl Default for Rules {
                 start: 540,
                 end: 1020,
             },
+            planned_windows: vec![],
+            profiles: vec![],
+            focus_times: vec![],
+            daily_limits: vec![],
+            manual_profile_id: None,
+            manual_profile_revision: None,
+            manual_profile_snapshot: None,
+            manual_group_ids: vec![],
+            manual_targets: vec![],
+            next_manual_queue: None,
+            pomodoro_block_rest_default: false,
             skipped_until: 0,
+            focus_started_at: 0,
             focus_until: 0,
             pomodoro: None,
             break_until: 0,
@@ -271,7 +633,7 @@ pub fn domain(raw: &str) -> Result<String, String> {
     Ok(host.into())
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Action {
     Strict {
@@ -298,6 +660,9 @@ pub enum Action {
     Schedule {
         schedule: Schedule,
     },
+    PlannedWindows {
+        windows: Vec<PlannedWindow>,
+    },
     Focus {
         minutes: u32,
     },
@@ -306,6 +671,8 @@ pub enum Action {
         focus_minutes: u32,
         break_minutes: u32,
         sessions: u32,
+        #[serde(default)]
+        block_during_rest: bool,
     },
     Break {
         minutes: u32,
@@ -317,8 +684,226 @@ pub enum Action {
     EndFocus,
     FinishEarly,
     ResumeHours,
+    ProfileSave {
+        profile: policy::BlockerProfile,
+    },
+    ProfileDelete {
+        id: String,
+    },
+    ProfileArchive {
+        id: String,
+        archived: bool,
+    },
+    #[serde(rename_all = "camelCase")]
+    ProfileDuplicate {
+        source_id: String,
+        new_id: String,
+        new_name: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    FocusTimeSave {
+        focus_time: FocusTime,
+    },
+    FocusTimeDelete {
+        id: String,
+    },
+    FocusTimePause {
+        id: String,
+        paused: bool,
+    },
+    #[serde(rename_all = "camelCase")]
+    DailyLimitSave {
+        limit: DailyLimit,
+        #[serde(default)]
+        apply_tomorrow: bool,
+    },
+    DailyLimitDelete {
+        id: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    StartManualSession {
+        kind: String,
+        profile_id: String,
+        #[serde(default)]
+        group_ids: Vec<u32>,
+        #[serde(default)]
+        targets: Vec<String>,
+        #[serde(default)]
+        minutes: u32,
+        #[serde(default)]
+        focus_minutes: u32,
+        #[serde(default)]
+        break_minutes: u32,
+        #[serde(default)]
+        sessions: u32,
+        #[serde(default = "default_true")]
+        block_during_rest: bool,
+        #[serde(default)]
+        queue: bool,
+    },
 }
 impl Rules {
+    /// Defaults for a brand-new install (existing installs keep their saved rules untouched):
+    /// - 1 medium 4×4 Sudoku unlock sequence
+    /// - Recurring working hours and Strict mode require explicit opt-in
+    /// - Distractions stay blocked during Pomodoro rests by default
+    pub fn new_install() -> Self {
+        let mut r = Self::default();
+        if let Some(first) = r.groups.first_mut() {
+            first.sites.clear();
+        }
+        r.schema_version = SCHEMA_VERSION;
+        r.sites.clear();
+        r.sequence = policy::suggested_new_user_sequence();
+        r.blanks = policy::SUGGESTED_NEW_USER_BLANKS;
+        r.difficulty = policy::SUGGESTED_NEW_USER_DIFFICULTY;
+        r.questions = r.sequence.len() as u8;
+        r.schedule.enabled = false;
+        r.strict_mode = false;
+        r.pomodoro_block_rest_default = true;
+        r.profiles = policy::starter_profiles();
+        r.focus_times = vec![];
+        r.daily_limits = vec![];
+        r
+    }
+
+    /// Migrates a legacy v1 configuration into v2 profiles and focus times.
+    /// Strictly idempotent: calling it on an already-migrated configuration is a no-op
+    /// and never overwrites user edits or resurrects deleted schedules.
+    /// Legacy fields (`sequence`, `schedule`, `planned_windows`, `groups`, `sites`,
+    /// `strict_mode`, `skipped_until`, `focus_until`, `pomodoro`, `break_until`,
+    /// `site_breaks`) are preserved for rollback compatibility with older helpers.
+    pub fn migrate_v2(&mut self) -> bool {
+        if self.schema_version >= SCHEMA_VERSION {
+            return false;
+        }
+        self.ensure_groups();
+
+        let profile_id = if self
+            .profiles
+            .iter()
+            .any(|p| p.id == policy::MIGRATED_PROFILE_ID)
+        {
+            policy::MIGRATED_PROFILE_ID.to_owned()
+        } else {
+            let legacy_steps = self.steps();
+            let migrated = policy::migrate_legacy_sequence(
+                &legacy_steps,
+                self.difficulty,
+                self.blanks,
+                policy::MIGRATED_PROFILE_ID,
+                policy::MIGRATED_PROFILE_NAME,
+            );
+            self.profiles.push(migrated);
+            policy::MIGRATED_PROFILE_ID.to_owned()
+        };
+
+        if !self.focus_times.iter().any(|ft| ft.id == MIGRATED_FOCUS_TIME_ID) {
+            let mut days = FocusTime::empty_days();
+            for &d in &self.schedule.days {
+                if let Some(day) = days.get_mut(d as usize) {
+                    day.enabled = true;
+                    day.all_day = false;
+                    day.ranges.push(DayRange {
+                        start: self.schedule.start,
+                        end: self.schedule.end,
+                    });
+                }
+            }
+            for w in &self.planned_windows {
+                if !w.enabled || !w.valid() {
+                    continue;
+                }
+                for &d in &w.days {
+                    if let Some(day) = days.get_mut(d as usize) {
+                        day.exclusions.push(DayExclusion {
+                            start: w.start,
+                            end: w.end,
+                            group_ids: Some(w.group_ids.clone()),
+                            label: Some("Planned window".into()),
+                            from_planned_window: true,
+                        });
+                    }
+                }
+            }
+
+            // Map only groups that are configured as enabled; leave disabled groups out.
+            // Group session_choice / choice_until remain untouched on Group for pending protections.
+            let assignments: Vec<FocusAssignment> = self
+                .groups
+                .iter()
+                .filter(|g| g.enabled)
+                .map(|g| FocusAssignment {
+                    group_id: g.id,
+                    profile_id: profile_id.clone(),
+                })
+                .collect();
+
+            let enabled = self.schedule.enabled && !assignments.is_empty();
+            self.focus_times.push(FocusTime {
+                id: MIGRATED_FOCUS_TIME_ID.into(),
+                name: MIGRATED_FOCUS_TIME_NAME.into(),
+                enabled,
+                paused: false,
+                revision: 1,
+                mode: ScheduleMode::Simple,
+                days,
+                sync_groups: vec![],
+                assignments,
+                skipped_until: self.skipped_until,
+            });
+        }
+
+        // Preserve any active manual/pomodoro session by pinning it to the migrated profile snapshot.
+        let now_has_manual = self.focus_until > 0 || self.pomodoro.is_some();
+        if now_has_manual && self.manual_profile_id.is_none() {
+            if let Some(p) = self.profile_by_id(&profile_id).cloned() {
+                self.manual_profile_id = Some(p.id.clone());
+                self.manual_profile_revision = Some(p.revision);
+                self.manual_profile_snapshot = Some(p);
+            }
+        }
+
+        self.schema_version = SCHEMA_VERSION;
+        true
+    }
+
+    pub fn profile_by_id(&self, id: &str) -> Option<&policy::BlockerProfile> {
+        self.profiles.iter().find(|p| p.id == id)
+    }
+
+    pub fn focus_time_by_id(&self, id: &str) -> Option<&FocusTime> {
+        self.focus_times.iter().find(|ft| ft.id == id)
+    }
+
+    pub fn profile_references(&self, profile_id: &str) -> Vec<(String, u32)> {
+        let mut refs = Vec::new();
+        for ft in &self.focus_times {
+            for a in &ft.assignments {
+                if a.profile_id == profile_id {
+                    refs.push((ft.id.clone(), a.group_id));
+                }
+            }
+        }
+        refs
+    }
+
+    pub fn effective_profile_for_legacy(&self) -> policy::BlockerProfile {
+        if let Some(p) = self.profile_by_id(policy::MIGRATED_PROFILE_ID) {
+            return p.clone();
+        }
+        if let Some(p) = self.profiles.first() {
+            return p.clone();
+        }
+        policy::migrate_legacy_sequence(
+            &self.steps(),
+            self.difficulty,
+            self.blanks,
+            policy::MIGRATED_PROFILE_ID,
+            policy::MIGRATED_PROFILE_NAME,
+        )
+    }
+
     pub fn steps(&self) -> Vec<Step> {
         if self.sequence.is_empty() {
             vec![Step::Math; self.questions.clamp(1, 10) as usize]
@@ -408,11 +993,33 @@ impl Rules {
                     }
                 }
             }
+            Action::PlannedWindows { windows } => {
+                if windows.len() > 8 {
+                    return Err("Add at most 8 planned social windows.".into());
+                }
+                for w in &windows {
+                    if !w.valid() {
+                        return Err(
+                            "Each planned window needs at least one day, one group, and different start and end times.".into(),
+                        );
+                    }
+                    if w.group_ids
+                        .iter()
+                        .any(|gid| !self.groups.iter().any(|g| g.id == *gid))
+                    {
+                        return Err("Planned window references an unknown group.".into());
+                    }
+                }
+                self.planned_windows = windows;
+            }
             Action::Focus { minutes } => {
                 if !self.focusing(at) {
                     for g in &mut self.groups {
                         g.choice_until = 0;
                     }
+                }
+                if self.focus_until <= now || self.focus_started_at == 0 {
+                    self.focus_started_at = now;
                 }
                 self.focus_until = until(minutes)?;
                 self.pomodoro = None;
@@ -423,12 +1030,14 @@ impl Rules {
                 focus_minutes,
                 break_minutes,
                 sessions,
+                block_during_rest,
             } => {
                 let next = Pomodoro {
                     started_at: now,
                     focus_minutes,
                     break_minutes,
                     sessions,
+                    block_during_rest,
                 };
                 if !next.valid() {
                     return Err(
@@ -440,12 +1049,15 @@ impl Rules {
                         g.choice_until = 0;
                     }
                 }
+                self.pomodoro_block_rest_default = block_during_rest;
+                self.focus_started_at = 0;
                 self.focus_until = 0;
                 self.pomodoro = Some(next);
                 self.break_until = 0;
                 self.site_breaks.clear();
             }
             Action::EndFocus => {
+                self.focus_started_at = 0;
                 self.focus_until = 0;
                 self.pomodoro = None;
                 if !self.scheduled(at) {
@@ -460,9 +1072,13 @@ impl Rules {
                 if !self.scheduled(at) {
                     return Err("These working hours have already ended.".into());
                 }
+                if timeline::schedule_coverage(self, at).is_continuous() {
+                    return Err("This schedule runs continuously. Edit or pause it through the protected change dialog instead.".into());
+                }
                 self.skipped_until = self
                     .transition(at)
                     .ok_or("Could not find the end of these working hours.")?;
+                self.focus_started_at = 0;
                 self.focus_until = 0;
                 self.pomodoro = None;
                 self.break_until = 0;
@@ -473,12 +1089,30 @@ impl Rules {
             }
             Action::ResumeHours => {
                 self.skipped_until = 0;
+                for ft in &mut self.focus_times {
+                    ft.skipped_until = 0;
+                }
             }
             Action::Break { minutes, site } => {
-                let end =
-                    until(minutes)?.min(self.session_end(at).ok_or("This session has ended.")?);
+                let raw_end = until(minutes)?;
+                let continuous = timeline::schedule_coverage(self, at).is_continuous();
+                let end = if continuous {
+                    // Keep exception expiry finite even when the underlying rule has no end.
+                    raw_end
+                } else {
+                    raw_end.min(self.session_end(at).ok_or("This session has ended.")?)
+                };
                 if let Some(d) = site {
-                    if !self.enabled_items(now, d.starts_with("app:")).contains(&d) {
+                    let is_v2 = self.schema_version >= SCHEMA_VERSION || !self.focus_times.is_empty();
+                    if is_v2 {
+                        let snap = timeline::resolve(self, at, &BTreeSet::new(), &BTreeMap::new());
+                        let Some(res) = snap.targets.iter().find(|t| t.target == d) else {
+                            return Err("This site has been removed.".into());
+                        };
+                        if res.winning_mode == Some(policy::BlockerMode::CompleteBan) {
+                            return Err("Complete ban does not allow timed exceptions.".into());
+                        }
+                    } else if !self.enabled_items(now, d.starts_with("app:")).contains(&d) {
                         return Err("This site has been removed.".into());
                     }
                     self.site_breaks.insert(d, end);
@@ -493,6 +1127,223 @@ impl Rules {
                     self.break_until = 0;
                 }
             }
+            Action::ProfileSave { mut profile } => {
+                policy::validate_profile(&profile)?;
+                if let Some(idx) = self.profiles.iter().position(|p| p.id == profile.id) {
+                    profile.revision = self.profiles[idx].revision.saturating_add(1);
+                    self.profiles[idx] = profile;
+                } else {
+                    if self.profiles.len() >= MAX_PROFILES {
+                        return Err("You have reached the maximum number of blocker profiles.".into());
+                    }
+                    profile.revision = 1;
+                    self.profiles.push(profile);
+                }
+                self.schema_version = SCHEMA_VERSION;
+            }
+            Action::ProfileDelete { id } => {
+                let refs = self.profile_references(&id);
+                if !refs.is_empty() {
+                    return Err(format!(
+                        "This profile is used by {} scheduled assignment(s). Reassign or remove those references before deleting.",
+                        refs.len()
+                    ));
+                }
+                if self.manual_end(now) > now && self.manual_profile_id.as_deref() == Some(id.as_str()) {
+                    return Err("This profile is pinned to an active session. End the session or wait until it finishes before deleting.".into());
+                }
+                let before = self.profiles.len();
+                self.profiles.retain(|p| p.id != id);
+                if self.profiles.len() == before {
+                    return Err("Blocker profile not found.".into());
+                }
+            }
+            Action::ProfileArchive { id, archived } => {
+                let Some(p) = self.profiles.iter_mut().find(|p| p.id == id) else {
+                    return Err("Blocker profile not found.".into());
+                };
+                p.archived = archived;
+                p.revision = p.revision.saturating_add(1);
+            }
+            Action::ProfileDuplicate {
+                source_id,
+                new_id,
+                new_name,
+            } => {
+                if !policy::valid_identifier(&new_id) {
+                    return Err("Invalid profile identifier.".into());
+                }
+                if self.profiles.iter().any(|p| p.id == new_id) {
+                    return Err("A profile with that ID already exists.".into());
+                }
+                if self.profiles.len() >= MAX_PROFILES {
+                    return Err("You have reached the maximum number of blocker profiles.".into());
+                }
+                let name = policy::valid_display_name(&new_name)?;
+                let Some(source) = self.profile_by_id(&source_id).cloned() else {
+                    return Err("Source profile not found.".into());
+                };
+                self.profiles.push(policy::BlockerProfile {
+                    id: new_id,
+                    name,
+                    revision: 1,
+                    mode: source.mode,
+                    steps: source.steps,
+                    final_wait_secs: source.final_wait_secs,
+                    archived: false,
+                });
+            }
+            Action::FocusTimeSave { mut focus_time } => {
+                validate_focus_time(&focus_time, &self.groups, &self.profiles)?;
+                if let Some(idx) = self.focus_times.iter().position(|ft| ft.id == focus_time.id) {
+                    focus_time.revision = self.focus_times[idx].revision.saturating_add(1);
+                    self.focus_times[idx] = focus_time;
+                } else {
+                    if self.focus_times.len() >= MAX_FOCUS_TIMES {
+                        return Err("You have reached the maximum number of focus times.".into());
+                    }
+                    focus_time.revision = 1;
+                    self.focus_times.push(focus_time);
+                }
+                self.schema_version = SCHEMA_VERSION;
+            }
+            Action::FocusTimeDelete { id } => {
+                let before = self.focus_times.len();
+                self.focus_times.retain(|ft| ft.id != id);
+                if self.focus_times.len() == before {
+                    return Err("Focus time not found.".into());
+                }
+            }
+            Action::FocusTimePause { id, paused } => {
+                let Some(ft) = self.focus_times.iter_mut().find(|ft| ft.id == id) else {
+                    return Err("Focus time not found.".into());
+                };
+                ft.paused = paused;
+                ft.revision = ft.revision.saturating_add(1);
+            }
+            Action::DailyLimitSave {
+                mut limit,
+                apply_tomorrow,
+            } => {
+                validate_daily_limit(&limit)?;
+                if let Some(idx) = self
+                    .daily_limits
+                    .iter()
+                    .position(|d| d.id == limit.id || d.target.eq_ignore_ascii_case(&limit.target))
+                {
+                    let existing = &mut self.daily_limits[idx];
+                    if apply_tomorrow && limit.limit_minutes > existing.limit_minutes {
+                        let tomorrow = (at.date_naive() + Duration::days(1))
+                            .format("%Y-%m-%d")
+                            .to_string();
+                        existing.pending_increase_minutes = Some(limit.limit_minutes);
+                        existing.pending_increase_day = Some(tomorrow);
+                        existing.revision = existing.revision.saturating_add(1);
+                    } else {
+                        limit.id = existing.id.clone();
+                        if existing.target.eq_ignore_ascii_case(&limit.target) {
+                            limit.target.clone_from(&existing.target);
+                        }
+                        limit.revision = existing.revision.saturating_add(1);
+                        *existing = limit;
+                    }
+                } else {
+                    if self.daily_limits.len() >= MAX_DAILY_LIMITS {
+                        return Err("You have reached the maximum number of daily limits.".into());
+                    }
+                    limit.revision = 1;
+                    self.daily_limits.push(limit);
+                }
+                self.schema_version = SCHEMA_VERSION;
+            }
+            Action::DailyLimitDelete { id } => {
+                let before = self.daily_limits.len();
+                self.daily_limits.retain(|d| d.id != id);
+                if self.daily_limits.len() == before {
+                    return Err("Daily limit not found.".into());
+                }
+            }
+            Action::StartManualSession {
+                kind,
+                profile_id,
+                group_ids,
+                targets,
+                minutes,
+                focus_minutes,
+                break_minutes,
+                sessions,
+                block_during_rest,
+                queue,
+            } => {
+                let Some(profile) = self.profile_by_id(&profile_id).cloned() else {
+                    return Err("Choose a saved blocker profile.".into());
+                };
+                if kind == "quickCompleteBan" {
+                    if self.manual_end(now) > now {
+                        return Err("Finish your current manual session before starting a Complete ban.".into());
+                    }
+                    if !profile.is_complete_ban() || profile.archived || !group_ids.is_empty()
+                        || targets.len() != 1 || !targets[0].starts_with("app:")
+                        || targets[0].eq_ignore_ascii_case("app:io.github.rezayov.nomore")
+                        || targets[0].eq_ignore_ascii_case("app:com.apple.finder")
+                    {
+                        return Err("Choose one app and an active Complete ban profile.".into());
+                    }
+                }
+                if group_ids.is_empty() && targets.is_empty() {
+                    return Err("Choose at least one group or target for this session.".into());
+                }
+                for gid in &group_ids {
+                    if !self.groups.iter().any(|g| g.id == *gid) {
+                        return Err(format!("Group {gid} does not exist."));
+                    }
+                }
+                let mut clean_targets = Vec::with_capacity(targets.len());
+                for t in &targets {
+                    clean_targets.push(validate_target_key(t)?);
+                }
+                if queue && self.manual_end(now) > now {
+                    self.next_manual_queue = Some(QueuedSession {
+                        kind,
+                        profile_id,
+                        group_ids,
+                        targets: clean_targets,
+                        minutes,
+                        focus_minutes,
+                        break_minutes,
+                        sessions,
+                        block_during_rest,
+                    });
+                    return Ok(());
+                }
+                if kind == "pomodoro" {
+                    let next = Pomodoro {
+                        started_at: now,
+                        focus_minutes,
+                        break_minutes,
+                        sessions,
+                        block_during_rest,
+                    };
+                    if !next.valid() {
+                        return Err("Choose 1–120 min focus, 1–60 min breaks, and 1–12 sessions.".into());
+                    }
+                    self.pomodoro_block_rest_default = block_during_rest;
+                    self.focus_started_at = 0;
+                    self.focus_until = 0;
+                    self.pomodoro = Some(next);
+                } else {
+                    self.focus_started_at = now;
+                    self.focus_until = until(minutes)?;
+                    self.pomodoro = None;
+                }
+                self.manual_profile_id = Some(profile.id.clone());
+                self.manual_profile_revision = Some(profile.revision);
+                self.manual_profile_snapshot = Some(profile);
+                self.manual_group_ids = group_ids;
+                self.manual_targets = clean_targets;
+                self.break_until = 0;
+                self.site_breaks.clear();
+            }
         }
         self.site_breaks.retain(|_, t| *t > now);
         Ok(())
@@ -500,9 +1351,56 @@ impl Rules {
     pub fn active_pomodoro(&self, now: i64) -> Option<PomodoroState> {
         self.pomodoro.as_ref()?.state(now)
     }
+    /// Returns true when Pomodoro is in a rest phase that ALLOWS access.
+    /// When `block_during_rest` is true, distractions remain blocked during rests.
     pub fn in_pomodoro_break(&self, now: i64) -> bool {
         self.active_pomodoro(now)
-            .is_some_and(|p| p.kind == PomodoroKind::Break)
+            .is_some_and(|p| p.kind == PomodoroKind::Break && !p.block_during_rest)
+    }
+
+    /// Group IDs currently allowed by a planned social window.
+    /// Planned windows NEVER weaken Strict mode.
+    pub fn planned_open_groups<T: TimeZone>(&self, at: DateTime<T>) -> BTreeSet<u32> {
+        if self.strict_mode {
+            return BTreeSet::new();
+        }
+        let mut open = BTreeSet::new();
+        for w in &self.planned_windows {
+            if w.active(at.clone()) {
+                open.extend(w.group_ids.iter().copied());
+            }
+        }
+        open
+    }
+
+    pub fn enabled_items_at(&self, at: DateTime<Local>, apps: bool) -> Vec<String> {
+        let now = at.timestamp();
+        let open_groups = self.planned_open_groups(at);
+        if self.groups.is_empty() {
+            return if apps { vec![] } else { self.sites.clone() };
+        }
+        let mut items = Vec::new();
+        let mut seen = BTreeSet::new();
+        for g in &self.groups {
+            if !g.enabled_at(now) || open_groups.contains(&g.id) {
+                continue;
+            }
+            if apps {
+                for a in &g.apps {
+                    let key = format!("app:{}", a.id);
+                    if seen.insert(key.clone()) {
+                        items.push(key);
+                    }
+                }
+            } else {
+                for s in &g.sites {
+                    if seen.insert(s.clone()) {
+                        items.push(s.clone());
+                    }
+                }
+            }
+        }
+        items
     }
     pub fn manual_end(&self, now: i64) -> i64 {
         let pomo_end = self.active_pomodoro(now).map(|p| p.end).unwrap_or(0);
@@ -515,32 +1413,45 @@ impl Rules {
     pub fn strict_until(&self, at: DateTime<Local>) -> Option<i64> {
         self.strict_mode.then(|| self.session_end(at)).flatten()
     }
+    pub fn strict_active(&self, at: DateTime<Local>) -> bool {
+        self.strict_mode && self.focusing(at)
+    }
+    pub fn strict_continuous(&self, at: DateTime<Local>) -> bool {
+        self.strict_mode && timeline::schedule_coverage(self, at).is_continuous()
+    }
     pub fn scheduled(&self, at: DateTime<Local>) -> bool {
-        at.timestamp() >= self.skipped_until && self.schedule.active(at)
+        timeline::scheduled_any_active(self, at)
+    }
+    /// Stable identifier for the active focus session.
+    ///
+    /// During overlap, manual or Pomodoro sessions take precedence over scheduled hours.
+    /// Persists across exceptions, app relaunches, helper restarts, and overnight midnight crossings.
+    /// Continuous schedules use a local-day key (`today:YYYY-MM-DD`).
+    pub fn active_session_id(&self, at: DateTime<Local>) -> Option<String> {
+        timeline::active_session_id(self, at)
     }
     pub fn session_end(&self, at: DateTime<Local>) -> Option<i64> {
         let now = at.timestamp();
         let manual = self.manual_end(now);
         if manual > now {
             let end = Local.timestamp_opt(manual, 0).single()?;
-            return if self.scheduled(end) {
-                self.transition(end)
-            } else {
-                Some(manual)
+            return match timeline::schedule_coverage(self, end) {
+                timeline::CoverageState::ActiveContinuous => None,
+                timeline::CoverageState::ActiveUntil { end: sched_end } => Some(sched_end),
+                timeline::CoverageState::Inactive => Some(manual),
             };
         }
-        if self.scheduled(at) {
-            self.transition(at)
-        } else {
-            None
-        }
+        timeline::schedule_coverage(self, at).end_timestamp()
     }
     pub fn blocked(&self, at: DateTime<Local>) -> Vec<String> {
+        if self.schema_version >= SCHEMA_VERSION || !self.focus_times.is_empty() {
+            return timeline::resolve(self, at, &BTreeSet::new(), &BTreeMap::new()).blocked_sites;
+        }
         let now = at.timestamp();
         if !self.focusing(at) || self.break_until > now || self.in_pomodoro_break(now) {
             return vec![];
         }
-        self.enabled_items(now, false)
+        self.enabled_items_at(at, false)
             .iter()
             .filter(|s| self.site_breaks.get(*s).copied().unwrap_or(0) <= now)
             .cloned()
@@ -548,6 +1459,9 @@ impl Rules {
     }
     // Walk real minutes so clock changes and overnight shifts use the system's local timezone.
     pub fn transition(&self, at: DateTime<Local>) -> Option<i64> {
+        if self.schema_version >= SCHEMA_VERSION || !self.focus_times.is_empty() {
+            return timeline::next_schedule_transition(self, at);
+        }
         let active = self.schedule.active(at);
         if !self.schedule.enabled {
             return None;
@@ -651,7 +1565,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 pub fn load_rules(path: &Path) -> Result<Rules, String> {
     let data = fs::read(path).map_err(|e| e.to_string())?;
-    if data.len() > 120_000 {
+    if data.len() > 256_000 {
         return Err("Rules file is too large.".into());
     }
     let mut rules: Rules = serde_json::from_slice(&data).map_err(|e| e.to_string())?;
@@ -669,11 +1583,67 @@ pub fn load_rules(path: &Path) -> Result<Rules, String> {
         0,
     )?;
     rules.ensure_groups();
+    if rules.profiles.len() > MAX_PROFILES {
+        return Err("Too many blocker profiles.".into());
+    }
+    let mut profile_ids = BTreeSet::new();
+    for p in &rules.profiles {
+        policy::validate_profile(p)?;
+        if !profile_ids.insert(p.id.as_str()) {
+            return Err(format!("Duplicate blocker profile identifier '{}'.", p.id));
+        }
+    }
+    if rules.focus_times.len() > MAX_FOCUS_TIMES {
+        return Err("Too many focus times.".into());
+    }
+    let mut ft_ids = BTreeSet::new();
+    for ft in &rules.focus_times {
+        validate_focus_time(ft, &rules.groups, &rules.profiles)?;
+        if !ft_ids.insert(ft.id.as_str()) {
+            return Err(format!("Duplicate focus time identifier '{}'.", ft.id));
+        }
+    }
+    if rules.daily_limits.len() > MAX_DAILY_LIMITS {
+        return Err("Too many daily limits.".into());
+    }
+    let mut dl_ids = BTreeSet::new();
+    let mut dl_targets = BTreeSet::new();
+    for dl in &rules.daily_limits {
+        validate_daily_limit(dl)?;
+        if !dl_ids.insert(dl.id.as_str()) {
+            return Err(format!("Duplicate daily limit identifier '{}'.", dl.id));
+        }
+        if !dl_targets.insert(dl.target.as_str()) {
+            return Err(format!("Duplicate daily limit for '{}'.", dl.target));
+        }
+    }
+    rules.migrate_v2();
     Ok(rules)
 }
 pub fn snapshot(rules: &Rules, ready: bool, problem: Option<String>) -> serde_json::Value {
+    snapshot_with_stats(rules, ready, problem, None)
+}
+
+pub fn snapshot_with_stats(
+    rules: &Rules,
+    ready: bool,
+    problem: Option<String>,
+    stats_view: Option<&stats::StatsView>,
+) -> serde_json::Value {
+    snapshot_with_state(rules, ready, problem, stats_view, &BTreeSet::new(), &BTreeMap::new())
+}
+
+pub fn snapshot_with_state(
+    rules: &Rules,
+    ready: bool,
+    problem: Option<String>,
+    stats_view: Option<&stats::StatsView>,
+    exhausted_targets: &BTreeSet<String>,
+    limit_remaining_secs: &BTreeMap<String, u64>,
+) -> serde_json::Value {
     let now = Local::now();
-    let scheduled = rules.scheduled(now);
+    let res = timeline::resolve(rules, now, exhausted_targets, limit_remaining_secs);
+    let scheduled = res.scheduled_active;
     let skipped = rules.skipped_until > now.timestamp() && rules.schedule.active(now);
     let transition = rules.transition(now);
     let next_start = if skipped {
@@ -690,21 +1660,68 @@ pub fn snapshot(rules: &Rules, ready: bool, problem: Option<String>) -> serde_js
     view.ensure_groups();
     view.sites = view.enabled_items(now.timestamp(), false);
     let pomodoro = rules.active_pomodoro(now.timestamp());
-    let apps: Vec<_> = if ready
-        && rules.focusing(now)
-        && rules.break_until <= now.timestamp()
-        && !rules.in_pomodoro_break(now.timestamp())
-    {
-        view.enabled_items(now.timestamp(), true)
-            .into_iter()
-            .filter(|id| rules.site_breaks.get(id).copied().unwrap_or(0) <= now.timestamp())
-            .collect()
+    let active_ok = ready && problem.is_none();
+    let apps: Vec<String> = if ready {
+        res.blocked_apps.clone()
     } else {
         vec![]
     };
-    serde_json::json!({"version":PROTOCOL_VERSION,"strictUntil":if ready { rules.strict_until(now) } else { None },"blockedApps":apps, "rules":view,"pomodoro":pomodoro,"ready":ready,"problem":problem,"now":now.timestamp(),"scheduled":scheduled,
-      "skipped":skipped,"nextStart":next_start,"sessionEnd":rules.session_end(now),"transition":transition,
-      "blocked":if ready && problem.is_none(){rules.blocked(now)}else{vec![]}})
+    let blocked_sites: Vec<String> = if active_ok {
+        res.blocked_sites.clone()
+    } else {
+        vec![]
+    };
+    let planned_open: Vec<u32> = rules.planned_open_groups(now).into_iter().collect();
+    let policy_preview = policy::preview_rules(rules).ok();
+    let profile_previews: BTreeMap<String, policy::ProfilePreview> = rules
+        .profiles
+        .iter()
+        .filter_map(|p| policy::preview_profile(p).ok().map(|pv| (p.id.clone(), pv)))
+        .collect();
+    let default_stats = stats::StatsStore::default();
+    let session_id = rules.active_session_id(now);
+    let fallback_view = default_stats.view(session_id.as_deref(), &now);
+    let stats_json = stats_view.unwrap_or(&fallback_view);
+    let strict_active = ready && res.strict_active;
+    let strict_continuous = ready && res.strict_continuous;
+    let strict_until = if ready { res.strict_until } else { None };
+    serde_json::json!({
+        "version": PROTOCOL_VERSION,
+        "schemaVersion": rules.schema_version,
+        "policy": policy_preview,
+        "profilePreviews": profile_previews,
+        "sessionId": session_id,
+        "reportingPeriodLabel": res.reporting_period_label,
+        "stats": stats_json,
+        "plannedOpenGroups": planned_open,
+        "coverage": res.coverage,
+        "continuous": res.coverage.is_continuous(),
+        "strictActive": strict_active,
+        "strictContinuous": strict_continuous,
+        "strictUntil": strict_until,
+        "nextRuleChange": res.next_rule_change,
+        "accessAvailableAt": res.access_available_at,
+        "resolvedTargets": res.targets,
+        "resolved": {
+            "activeFocusTimeIds": res.active_focus_time_ids,
+            "completeBanTargets": res.complete_ban_targets,
+            "exhaustedTargets": res.exhausted_targets,
+            "blockedSites": blocked_sites,
+            "blockedApps": apps,
+        },
+        "blockedApps": apps,
+        "rules": view,
+        "pomodoro": pomodoro,
+        "ready": ready,
+        "problem": problem,
+        "now": now.timestamp(),
+        "scheduled": scheduled,
+        "skipped": skipped,
+        "nextStart": next_start,
+        "sessionEnd": res.coverage.end_timestamp(),
+        "transition": transition,
+        "blocked": blocked_sites
+    })
 }
 
 #[cfg(test)]
@@ -879,6 +1896,7 @@ mod tests {
                     focus_minutes: 0,
                     break_minutes: 5,
                     sessions: 4,
+                    block_during_rest: false,
                 },
                 t.timestamp(),
             )
@@ -888,6 +1906,7 @@ mod tests {
                 focus_minutes: 25,
                 break_minutes: 5,
                 sessions: 3,
+                block_during_rest: false,
             },
             t.timestamp(),
         )
@@ -940,5 +1959,347 @@ mod tests {
             .is_none());
         assert!(r.blocked(t + Duration::minutes(85)).is_empty());
         assert!(!r.focusing(t + Duration::minutes(85)));
+    }
+
+    #[test]
+    fn scoped_breaks_keep_unrelated_targets_and_adjacent_schedules_protected() {
+        // Schedule starts at 12:00; manual focus runs 11:50–11:58.
+        let t = Local.with_ymd_and_hms(2026, 11, 9, 11, 55, 0).unwrap();
+        let mut r = Rules::default();
+        r.schedule = Schedule {
+            enabled: true,
+            days: vec![0],
+            start: 12 * 60,
+            end: 17 * 60,
+        };
+        r.focus_started_at = (t - Duration::minutes(5)).timestamp();
+        r.focus_until = (t + Duration::minutes(3)).timestamp(); // 11:58
+
+        // Requesting a 10-minute break for x.com at 11:55 is capped at 11:58 (session end)
+        // and does NOT spill into the 12:00 scheduled session or unblock reddit.com.
+        r.apply(
+            Action::Break {
+                minutes: 10,
+                site: Some("x.com".into()),
+            },
+            t.timestamp(),
+        )
+        .unwrap();
+        assert_eq!(r.site_breaks["x.com"], (t + Duration::minutes(3)).timestamp());
+        assert_eq!(r.break_until, 0, "site break must not expand scope to whole session");
+        assert!(r.blocked(t).contains(&"reddit.com".to_owned()));
+        assert!(!r.blocked(t).contains(&"x.com".to_owned()));
+
+        // At 12:00 when the adjacent schedule starts, x.com is blocked again.
+        let sched_start = Local.with_ymd_and_hms(2026, 11, 9, 12, 0, 0).unwrap();
+        assert!(r.blocked(sched_start).contains(&"x.com".to_owned()));
+
+        // Early return (Block now) restores blocking immediately.
+        r.apply(
+            Action::Break {
+                minutes: 5,
+                site: Some("x.com".into()),
+            },
+            sched_start.timestamp(),
+        )
+        .unwrap();
+        assert!(!r.blocked(sched_start).contains(&"x.com".to_owned()));
+        r.apply(Action::Resume { site: Some("x.com".into()) }, sched_start.timestamp() + 10)
+            .unwrap();
+        assert!(r.blocked(sched_start + Duration::seconds(10)).contains(&"x.com".to_owned()));
+    }
+
+    #[test]
+    fn fresh_vs_upgraded_profiles_pomodoro_rest_blocking_and_planned_windows() {
+        // Fresh install defaults: 1 medium 4x4 Sudoku, explicit schedule & strict opt-in,
+        // no pre-selected sites, Pomodoro rests keep distractions blocked by default.
+        let fresh = Rules::new_install();
+        assert_eq!(fresh.sequence, vec![Step::Sudoku]);
+        assert_eq!(fresh.blanks, 8);
+        assert!(!fresh.schedule.enabled);
+        assert!(!fresh.strict_mode);
+        assert!(fresh.pomodoro_block_rest_default);
+        assert!(fresh.sites.is_empty());
+        assert!(fresh.groups[0].sites.is_empty());
+        let t0 = Local.with_ymd_and_hms(2026, 11, 9, 10, 0, 0).unwrap();
+        assert!(fresh.blocked(t0).is_empty());
+
+        // Upgraded profile preserves existing legacy rules without overwriting sequence or schedule.
+        let upgraded: Rules = serde_json::from_str(
+            r#"{
+                "sites": ["x.com"],
+                "schedule": {"enabled": true, "days": [0, 1, 2, 3, 4], "start": 540, "end": 1020},
+                "focusUntil": 0,
+                "breakUntil": 0,
+                "siteBreaks": {}
+            }"#,
+        )
+        .unwrap();
+        assert!(upgraded.schedule.enabled);
+        assert!(upgraded.sequence.is_empty());
+        assert!(!upgraded.pomodoro_block_rest_default);
+
+        // Fresh setup with only user-selected sites blocks exactly those sites.
+        let t = Local.with_ymd_and_hms(2026, 11, 9, 10, 0, 0).unwrap();
+        let mut r = Rules::new_install();
+        r.apply(
+            Action::Group {
+                change: GroupEdit::AddSites {
+                    id: 1,
+                    sites: vec!["x.com".into(), "reddit.com".into()],
+                },
+            },
+            t.timestamp(),
+        )
+        .unwrap();
+        assert_eq!(r.blocked(t), Vec::<String>::new(), "nothing blocked before a session starts");
+        r.apply(
+            Action::Pomodoro {
+                focus_minutes: 25,
+                break_minutes: 5,
+                sessions: 2,
+                block_during_rest: true,
+            },
+            t.timestamp(),
+        )
+        .unwrap();
+        let mut active_blocked = r.blocked(t);
+        active_blocked.sort();
+        assert_eq!(active_blocked, vec!["reddit.com".to_string(), "x.com".to_string()]);
+        let rest_time = t + Duration::minutes(27);
+        assert_eq!(r.active_pomodoro(rest_time.timestamp()).unwrap().kind, PomodoroKind::Break);
+        assert!(!r.in_pomodoro_break(rest_time.timestamp()));
+        assert!(!r.blocked(rest_time).is_empty(), "distractions must remain blocked during rest");
+
+        // Planned social window: scoped only to selected group (group 1), supports overnight,
+        // leaves unselected enabled group (group 2) blocked, and NEVER weakens Strict mode.
+        r.schema_version = 0; // Test legacy v1 schedule + planned windows path directly.
+        r.groups[1].enabled = true; // Enable Gaming (twitch.tv) alongside Social media (x.com)
+        r.schedule = Schedule {
+            enabled: true,
+            days: vec![0, 1, 2, 3, 4],
+            start: 22 * 60,
+            end: 6 * 60,
+        };
+        r.pomodoro = None;
+        let overnight = Local.with_ymd_and_hms(2026, 11, 10, 0, 30, 0).unwrap(); // Tuesday 00:30 (Monday overnight)
+        r.apply(
+            Action::PlannedWindows {
+                windows: vec![PlannedWindow {
+                    enabled: true,
+                    days: vec![0], // Monday 23:30 -> Tuesday 01:00
+                    start: 23 * 60 + 30,
+                    end: 60,
+                    group_ids: vec![1],
+                }],
+            },
+            overnight.timestamp(),
+        )
+        .unwrap();
+        let blocked_standard = r.blocked(overnight);
+        assert!(!blocked_standard.contains(&"x.com".to_owned()), "group 1 open in planned window");
+        assert!(blocked_standard.contains(&"twitch.tv".to_owned()), "group 2 remains blocked");
+
+        // Strict mode active: planned window must NOT weaken Strict mode!
+        r.strict_mode = true;
+        let blocked_strict = r.blocked(overnight);
+        assert!(blocked_strict.contains(&"x.com".to_owned()), "strict mode overrides planned window");
+        assert!(blocked_strict.contains(&"twitch.tv".to_owned()));
+
+        // Gate protects edits to planned windows during focus and in Strict mode.
+        let mut g = gate::Gate::default();
+        let edit_req = serde_json::json!({
+            "type": "plannedWindows",
+            "windows": [{
+                "enabled": true, "days": [0], "start": 600, "end": 660, "groupIds": [1]
+            }]
+        });
+        assert!(g.check(edit_req.clone(), &r, overnight.timestamp()).is_err());
+        r.strict_mode = false;
+        assert!(
+            matches!(g.check(edit_req, &r, overnight.timestamp()), Err(e) if e.contains("Protected session"))
+        );
+    }
+
+    #[test]
+    fn migration_v2_is_idempotent_preserves_state_and_supports_older_helper_rollback() {
+        // Legacy v1 configuration with mixed sequence, enabled + disabled groups,
+        // planned window, strict mode, pending session choice, and active manual session.
+        let mut r: Rules = serde_json::from_str(
+            r#"{
+                "strictMode": true,
+                "sequence": ["math", "sudoku", "math"],
+                "blanks": 6,
+                "questions": 3,
+                "difficulty": 8,
+                "groups": [
+                    {"id": 1, "name": "Social", "sites": ["x.com"], "apps": [], "enabled": true, "sessionChoice": false, "choiceUntil": 2000000000},
+                    {"id": 2, "name": "Gaming", "sites": ["twitch.tv"], "apps": [], "enabled": false, "sessionChoice": null, "choiceUntil": 0},
+                    {"id": 3, "name": "Video", "sites": ["youtube.com"], "apps": [], "enabled": true, "sessionChoice": null, "choiceUntil": 0}
+                ],
+                "sites": ["x.com", "youtube.com"],
+                "schedule": {"enabled": true, "days": [0, 1, 2, 3, 4], "start": 540, "end": 1020},
+                "plannedWindows": [
+                    {"enabled": true, "days": [0, 2], "start": 720, "end": 780, "groupIds": [1]}
+                ],
+                "skippedUntil": 1800000000,
+                "focusStartedAt": 1799990000,
+                "focusUntil": 1799999000,
+                "breakUntil": 0,
+                "siteBreaks": {}
+            }"#,
+        )
+        .unwrap();
+
+        assert_eq!(r.schema_version, 0);
+        assert!(r.migrate_v2());
+        assert_eq!(r.schema_version, SCHEMA_VERSION);
+        assert_eq!(r.profiles.len(), 1);
+        let p = &r.profiles[0];
+        assert_eq!(p.id, policy::MIGRATED_PROFILE_ID);
+        let preview = policy::preview_profile(p).unwrap();
+        // Progressive math levels: 8 -> sudoku 4x4 tier 6 -> 9
+        assert_eq!(preview.steps[0].level, Some(8));
+        assert_eq!(preview.steps[1].size, Some(policy::SudokuSize::Mini));
+        assert_eq!(preview.steps[1].tier, Some(6));
+        assert_eq!(preview.steps[2].level, Some(9));
+
+        // Only enabled groups (1 and 3) mapped; disabled group (2) excluded.
+        assert_eq!(r.focus_times.len(), 1);
+        let ft = &r.focus_times[0];
+        assert!(ft.enabled);
+        assert_eq!(
+            ft.assignments.iter().map(|a| a.group_id).collect::<Vec<_>>(),
+            vec![1, 3]
+        );
+        assert_eq!(ft.skipped_until, 1800000000);
+        // Planned window migrated as scoped exclusion preserving strict override marker.
+        assert_eq!(ft.days[0].exclusions.len(), 1);
+        assert_eq!(ft.days[0].exclusions[0].group_ids, Some(vec![1]));
+        assert!(ft.days[0].exclusions[0].from_planned_window);
+        assert!(ft.days[1].exclusions.is_empty());
+        assert_eq!(ft.days[2].exclusions.len(), 1);
+
+        // Strict mode, pending group session choice, and manual session snapshot preserved.
+        assert!(r.strict_mode);
+        assert_eq!(r.groups[0].session_choice, Some(false));
+        assert_eq!(r.groups[0].choice_until, 2000000000);
+        assert_eq!(r.manual_profile_id.as_deref(), Some(policy::MIGRATED_PROFILE_ID));
+        assert!(r.manual_profile_snapshot.is_some());
+
+        // Repeated migration is a strict no-op and never resurrects deleted focus times.
+        r.focus_times.clear();
+        r.profiles[0].name = "Custom name".into();
+        assert!(!r.migrate_v2());
+        assert!(r.focus_times.is_empty());
+        assert_eq!(r.profiles[0].name, "Custom name");
+
+        // Disabled schedule stays disabled after migration.
+        let mut disabled = Rules::default();
+        disabled.schedule.enabled = false;
+        assert!(disabled.migrate_v2());
+        assert!(!disabled.focus_times[0].enabled);
+
+        // Rollback compatibility: an older helper without v2 fields can deserialize v2 JSON.
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct LegacyHelperRules {
+            strict_mode: bool,
+            sequence: Vec<Step>,
+            blanks: u8,
+            difficulty: u8,
+            groups: Vec<Group>,
+            sites: Vec<String>,
+            schedule: Schedule,
+            planned_windows: Vec<PlannedWindow>,
+            skipped_until: i64,
+        }
+        let mut rollback_source = Rules::default();
+        rollback_source.schedule.enabled = true;
+        rollback_source.strict_mode = true;
+        rollback_source.sequence = vec![Step::Sudoku, Step::Math];
+        rollback_source.blanks = 8;
+        rollback_source.difficulty = 5;
+        rollback_source.migrate_v2();
+        let v2_json = serde_json::to_string(&rollback_source).unwrap();
+        let parsed_by_old_helper: LegacyHelperRules = serde_json::from_str(&v2_json).unwrap();
+        assert!(parsed_by_old_helper.strict_mode);
+        assert_eq!(parsed_by_old_helper.sequence, vec![Step::Sudoku, Step::Math]);
+        assert_eq!(parsed_by_old_helper.blanks, 8);
+        assert_eq!(parsed_by_old_helper.difficulty, 5);
+        assert!(parsed_by_old_helper.schedule.enabled);
+        assert_eq!(parsed_by_old_helper.sites, rollback_source.sites);
+        assert_eq!(parsed_by_old_helper.groups.len(), rollback_source.groups.len());
+        assert_eq!(parsed_by_old_helper.planned_windows, rollback_source.planned_windows);
+        assert_eq!(parsed_by_old_helper.skipped_until, rollback_source.skipped_until);
+    }
+
+    #[test]
+    fn focus_time_and_daily_limit_validation_reject_invalid_configs() {
+        let mut r = Rules::new_install();
+        let mut ft = FocusTime {
+            id: "deep-work".into(),
+            name: "Deep work".into(),
+            enabled: true,
+            paused: false,
+            revision: 1,
+            mode: ScheduleMode::Simple,
+            days: FocusTime::empty_days(),
+            sync_groups: vec![],
+            assignments: vec![
+                FocusAssignment {
+                    group_id: 1,
+                    profile_id: policy::QUICK_PAUSE_PROFILE_ID.into(),
+                },
+                FocusAssignment {
+                    group_id: 1,
+                    profile_id: policy::COMPLETE_BAN_PROFILE_ID.into(),
+                },
+            ],
+            skipped_until: 0,
+        };
+        assert!(validate_focus_time(&ft, &r.groups, &r.profiles).is_err(), "duplicate groupId rejected");
+        ft.assignments.pop();
+        assert!(validate_focus_time(&ft, &r.groups, &r.profiles).is_ok());
+
+        ft.assignments[0].profile_id = "missing-profile".into();
+        assert!(validate_focus_time(&ft, &r.groups, &r.profiles).is_err(), "missing profile rejected");
+        ft.assignments[0].profile_id = policy::QUICK_PAUSE_PROFILE_ID.into();
+        ft.assignments[0].group_id = 999;
+        assert!(validate_focus_time(&ft, &r.groups, &r.profiles).is_err(), "missing group rejected");
+        ft.assignments.clear();
+        assert!(validate_focus_time(&ft, &r.groups, &r.profiles).is_err(), "enabled schedule needs assignment");
+        ft.enabled = false;
+        assert!(validate_focus_time(&ft, &r.groups, &r.profiles).is_ok());
+
+        // Equal start and end rejected (all-day must be explicit).
+        ft.days[0].enabled = true;
+        ft.days[0].ranges.push(DayRange { start: 540, end: 540 });
+        assert!(validate_focus_time(&ft, &r.groups, &r.profiles).is_err());
+
+        // Daily limit validation.
+        let mut dl = DailyLimit {
+            id: "ig-limit".into(),
+            target: "instagram.com".into(),
+            limit_minutes: 20,
+            enabled: true,
+            mode: DailyLimitMode::Usage,
+            user_consented_allowance: false,
+            revision: 1,
+            pending_increase_minutes: None,
+            pending_increase_day: None,
+        };
+        assert!(validate_daily_limit(&dl).is_ok());
+        dl.target = "www.instagram.com".into();
+        assert!(validate_daily_limit(&dl).is_err(), "non-canonical target rejected");
+        dl.target = "instagram.com".into();
+        dl.mode = DailyLimitMode::AccessAllowance;
+        assert!(validate_daily_limit(&dl).is_err(), "allowance mode needs explicit consent");
+        dl.user_consented_allowance = true;
+        assert!(validate_daily_limit(&dl).is_ok());
+        dl.limit_minutes = 0;
+        assert!(validate_daily_limit(&dl).is_err());
+        r.daily_limits.push(DailyLimit { limit_minutes: 20, ..dl });
+        assert_eq!(r.daily_limits.len(), 1);
     }
 }

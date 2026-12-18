@@ -936,6 +936,13 @@ output {
   .hero:before { background: linear-gradient(90deg, #1d1c29f5 0%, #211f2cee 24%, #272335b3 44%, transparent 69%); }
 }
 
+@media (max-width: 520px) {
+  .shell { grid-template-columns: minmax(0, 1fr); }
+  aside { gap: 6px; padding-inline: 10px; }
+  aside nav { gap: 2px; }
+  aside button { width: 30px; }
+}
+
 .brand-title { display: flex; align-items: center; gap: 5px; }
 aside .update-indicator {
   width: 28px; height: 28px; flex: none; padding: 0;
